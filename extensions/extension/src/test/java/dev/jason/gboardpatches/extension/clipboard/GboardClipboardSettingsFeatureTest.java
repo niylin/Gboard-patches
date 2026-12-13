@@ -119,6 +119,8 @@ public final class GboardClipboardSettingsFeatureTest {
         Assert.assertEquals("ToggleRow", sections.get(0).getItems().get(0).getClass().getSimpleName());
         Assert.assertEquals("SelectorRow", findRow(screen, "Pairing code").getClass().getSimpleName());
         Assert.assertEquals(
+                "SelectorRow", findRow(screen, "拉取间隔").getClass().getSimpleName());
+        Assert.assertEquals(
                 "NavigationRow",
                 sections.get(4).getItems().get(0).getClass().getSimpleName());
     }

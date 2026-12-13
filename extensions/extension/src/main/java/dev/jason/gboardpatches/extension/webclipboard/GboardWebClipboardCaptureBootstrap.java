@@ -52,9 +52,7 @@ public final class GboardWebClipboardCaptureBootstrap {
                 return;
             }
             ensureClipboardListenerInstalled(context);
-            if (WebDavClipboardSync.isEnabled(context)) {
-                WebDavClipboardSync.pull(context, false);
-            }
+            WebDavClipboardSync.onKeyboardStarted(context);
         } catch (Throwable throwable) {
             logWarn("Failed to install Web Clipboard capture bootstrap", throwable);
         }

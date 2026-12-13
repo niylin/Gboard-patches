@@ -211,7 +211,8 @@ final class GboardClipboardSyncSettingsSection {
         List<GboardPatchesSettingsContract.Row> webDavRows = new ArrayList<>();
         webDavRows.add(new GboardPatchesSettingsContract.ToggleRow(
                 "WebDAV 剪贴板同步",
-                "复制文本时上传；键盘启动时下载远端文本。所有设备需配置相同文件地址。",
+                "复制文本时上传；按设定间隔自动从云端下载，键盘启动时也会立即拉取。"
+                        + "所有设备需配置相同文件地址。",
                 true,
                 webDavEnabled,
                 value -> {
@@ -242,6 +243,19 @@ final class GboardClipboardSyncSettingsSection {
                 () -> GboardPatchesSettingsContract.showTextInputDialog(host,
                         "WebDAV 密码", "密码", WebDavClipboardSync.getPassword(context),
                         value -> WebDavClipboardSync.setPassword(context, value))));
+        int pullIntervalSeconds = WebDavClipboardSync.getPullIntervalSeconds(context);
+        webDavRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "拉取间隔（秒）",
+                "键盘保持运行时，每隔 " + pullIntervalSeconds + " 秒检查一次云端剪贴板；"
+                        + "范围 5 - 3600 秒。",
+                pullIntervalSeconds + " 秒",
+                webDavEnabled,
+                () -> GboardPatchesSettingsContract.showPositiveIntegerDialog(host,
+                        "WebDAV 拉取间隔", "5 - 3600", pullIntervalSeconds,
+                        value -> {
+                            WebDavClipboardSync.setPullIntervalSeconds(context, value);
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
         webDavRows.add(new GboardPatchesSettingsContract.CommandRow(
                 "立即上传当前剪贴板",
                 "将系统当前文本剪贴板写入 WebDAV 文件。",

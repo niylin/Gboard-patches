@@ -19,6 +19,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /** Text clipboard synchronization through a single shared WebDAV resource. */
 public final class WebDavClipboardSync {
@@ -28,12 +31,25 @@ public final class WebDavClipboardSync {
     private static final String KEY_URL = "pref_webdav_clipboard_url";
     private static final String KEY_USER = "pref_webdav_clipboard_user";
     private static final String KEY_PASSWORD = "pref_webdav_clipboard_password";
+    private static final String KEY_PULL_INTERVAL_SECONDS =
+            "pref_webdav_clipboard_pull_interval_seconds";
     private static final String KEY_REMOTE_HASH = "pref_webdav_clipboard_remote_hash";
+    public static final int DEFAULT_PULL_INTERVAL_SECONDS = 30;
+    private static final int MIN_PULL_INTERVAL_SECONDS = 5;
+    private static final int MAX_PULL_INTERVAL_SECONDS = 3600;
     private static final int CONNECT_TIMEOUT_MS = 12_000;
     private static final int READ_TIMEOUT_MS = 12_000;
     private static final int MAX_TEXT_BYTES = 1_000_000;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    private static final ScheduledExecutorService POLL =
+            Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "GboardWebDavClipboardPoll");
+                thread.setDaemon(true);
+                return thread;
+            });
+    private static final Object SCHEDULE_LOCK = new Object();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static ScheduledFuture<?> pollFuture;
     private static volatile String lastAppliedHash = "";
 
     private WebDavClipboardSync() { }
@@ -54,12 +70,25 @@ public final class WebDavClipboardSync {
         return preferences(context).getString(KEY_PASSWORD, "");
     }
 
+    public static int getPullIntervalSeconds(Context context) {
+        return preferences(context).getInt(KEY_PULL_INTERVAL_SECONDS, DEFAULT_PULL_INTERVAL_SECONDS);
+    }
+
+    public static void setPullIntervalSeconds(Context context, int seconds) {
+        int safeSeconds = Math.max(MIN_PULL_INTERVAL_SECONDS,
+                Math.min(MAX_PULL_INTERVAL_SECONDS, seconds));
+        preferences(context).edit().putInt(KEY_PULL_INTERVAL_SECONDS, safeSeconds).apply();
+        applyPullSchedule(context);
+    }
+
     public static void setEnabled(Context context, boolean enabled) {
         preferences(context).edit().putBoolean(KEY_ENABLED, enabled).apply();
+        applyPullSchedule(context);
     }
 
     public static void setUrl(Context context, String value) {
         preferences(context).edit().putString(KEY_URL, value == null ? "" : value.trim()).apply();
+        applyPullSchedule(context);
     }
 
     public static void setUsername(Context context, String value) {
@@ -68,6 +97,54 @@ public final class WebDavClipboardSync {
 
     public static void setPassword(Context context, String value) {
         preferences(context).edit().putString(KEY_PASSWORD, value == null ? "" : value).apply();
+    }
+
+    /** Pulls immediately when the IME starts and arms the periodic background download. */
+    public static void onKeyboardStarted(Context context) {
+        if (context == null || !isEnabled(context)) {
+            return;
+        }
+        pull(context, false);
+        applyPullSchedule(context);
+    }
+
+    /** Applies the current enabled state and interval to the background download timer. */
+    public static void applyPullSchedule(Context context) {
+        ScheduledFuture<?> previous;
+        synchronized (SCHEDULE_LOCK) {
+            previous = pollFuture;
+            pollFuture = null;
+        }
+        if (previous != null) {
+            previous.cancel(false);
+        }
+        if (context == null || !isEnabled(context) || getUrl(context).isEmpty()) {
+            return;
+        }
+        int intervalSeconds = getPullIntervalSeconds(context);
+        if (intervalSeconds <= 0) {
+            return;
+        }
+        Context app = appContext(context);
+        try {
+            synchronized (SCHEDULE_LOCK) {
+                if (pollFuture == null && isEnabled(app)) {
+                    pollFuture = POLL.scheduleWithFixedDelay(
+                            () -> {
+                                try {
+                                    if (isEnabled(app)) {
+                                        pullBlocking(app, false);
+                                    }
+                                } catch (Throwable error) {
+                                    Log.w(TAG, "Scheduled WebDAV clipboard pull failed", error);
+                                }
+                            },
+                            intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
+                }
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "Unable to schedule WebDAV clipboard pull", error);
+        }
     }
 
     /** Called for local clipboard changes; uploads are serialized and content-deduplicated. */
@@ -115,45 +192,47 @@ public final class WebDavClipboardSync {
     /** Pulls the shared text and applies it to Android's primary clipboard. */
     public static void pull(Context context, boolean showResult) {
         if (context == null) return;
-        Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        IO.execute(() -> {
-            String message;
-            try {
-                HttpURLConnection connection = open(app, "GET");
-                int status = connection.getResponseCode();
-                if (status == HttpURLConnection.HTTP_NOT_FOUND) {
-                    message = "WebDAV 剪贴板文件不存在";
-                } else if (status < 200 || status >= 300) {
-                    throw new IllegalStateException("WebDAV HTTP " + status);
-                } else {
-                    byte[] bytes;
-                    try (InputStream input = connection.getInputStream()) {
-                        bytes = readBounded(input, MAX_TEXT_BYTES);
-                    }
-                    String text = new String(bytes, StandardCharsets.UTF_8);
-                    if (!text.isEmpty()) {
-                        String hash = sha256(text);
-                        SharedPreferences prefs = preferences(app);
-                        if (!hash.equals(prefs.getString(KEY_REMOTE_HASH, ""))) {
-                            ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
-                            if (clipboard == null) throw new IllegalStateException("Clipboard unavailable");
-                            lastAppliedHash = hash;
-                            prefs.edit().putString(KEY_REMOTE_HASH, hash).apply();
-                            clipboard.setPrimaryClip(ClipData.newPlainText("WebDAV", text));
-                        }
-                    }
-                    message = "已从 WebDAV 同步剪贴板";
+        Context app = appContext(context);
+        IO.execute(() -> pullBlocking(app, showResult));
+    }
+
+    private static void pullBlocking(Context app, boolean showResult) {
+        String message;
+        try {
+            HttpURLConnection connection = open(app, "GET");
+            int status = connection.getResponseCode();
+            if (status == HttpURLConnection.HTTP_NOT_FOUND) {
+                message = "WebDAV 剪贴板文件不存在";
+            } else if (status < 200 || status >= 300) {
+                throw new IllegalStateException("WebDAV HTTP " + status);
+            } else {
+                byte[] bytes;
+                try (InputStream input = connection.getInputStream()) {
+                    bytes = readBounded(input, MAX_TEXT_BYTES);
                 }
-                connection.disconnect();
-            } catch (Throwable error) {
-                Log.w(TAG, "WebDAV clipboard download failed", error);
-                message = "WebDAV 同步失败：" + error.getMessage();
+                String text = new String(bytes, StandardCharsets.UTF_8);
+                if (!text.isEmpty()) {
+                    String hash = sha256(text);
+                    SharedPreferences prefs = preferences(app);
+                    if (!hash.equals(prefs.getString(KEY_REMOTE_HASH, ""))) {
+                        ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
+                        if (clipboard == null) throw new IllegalStateException("Clipboard unavailable");
+                        lastAppliedHash = hash;
+                        prefs.edit().putString(KEY_REMOTE_HASH, hash).apply();
+                        clipboard.setPrimaryClip(ClipData.newPlainText("WebDAV", text));
+                    }
+                }
+                message = "已从 WebDAV 同步剪贴板";
             }
-            if (showResult) {
-                final String result = message;
-                MAIN.post(() -> Toast.makeText(app, result, Toast.LENGTH_LONG).show());
-            }
-        });
+            connection.disconnect();
+        } catch (Throwable error) {
+            Log.w(TAG, "WebDAV clipboard download failed", error);
+            message = "WebDAV 同步失败：" + error.getMessage();
+        }
+        if (showResult) {
+            final String result = message;
+            MAIN.post(() -> Toast.makeText(app, result, Toast.LENGTH_LONG).show());
+        }
     }
 
     private static HttpURLConnection open(Context context, String method) throws Exception {
@@ -180,8 +259,11 @@ public final class WebDavClipboardSync {
     }
 
     private static SharedPreferences preferences(Context context) {
-        Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        return app.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE);
+        return appContext(context).getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE);
+    }
+
+    private static Context appContext(Context context) {
+        return context.getApplicationContext() != null ? context.getApplicationContext() : context;
     }
 
     private static byte[] readBounded(InputStream input, int max) throws Exception {
