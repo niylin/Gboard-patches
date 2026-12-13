@@ -27,6 +27,7 @@ public final class GboardWebClipboardCaptureBootstrap {
     private static final long INSERT_RECENCY_WINDOW_MS = 60_000L;
     private static final String SELF_INCOMING_URI_SEGMENT =
             "/clipboard_image/" + ClipboardSyncService.INCOMING_IMAGE_PREFIX;
+    private static final String SELF_WEBDAV_IMAGE_URI_SEGMENT = "/clipboard_image/webdav-";
     private static final int PORTAL_PROOF_ATTEMPTS = 3;
     private static final long PORTAL_PROOF_RETRY_DELAY_MS = 150L;
     private static final Object LISTENER_LOCK = new Object();
@@ -70,8 +71,13 @@ public final class GboardWebClipboardCaptureBootstrap {
             }
             String uriString = values.getAsString("uri");
             if (uriString == null || uriString.isBlank()
-                    || uriString.contains(SELF_INCOMING_URI_SEGMENT)) {
+                    || uriString.contains(SELF_INCOMING_URI_SEGMENT)
+                    || uriString.contains(SELF_WEBDAV_IMAGE_URI_SEGMENT)) {
                 return;
+            }
+            Uri insertedImageUri = Uri.parse(uriString);
+            if (insertedImageUri != null && "content".equalsIgnoreCase(insertedImageUri.getScheme())) {
+                WebDavClipboardSync.onLocalImageChanged(context, insertedImageUri, null);
             }
             String text = values.getAsString("text");
             if (text != null && !text.isEmpty()) {
@@ -138,10 +144,20 @@ public final class GboardWebClipboardCaptureBootstrap {
     private static void dispatchLoopbackIngress(Context context,
             ClipboardManager clipboardManager) {
         try {
-            CharSequence currentText = currentClipboardText(context,
-                    currentClipboardData(clipboardManager));
-            if (currentText != null) {
-                WebDavClipboardSync.onLocalClipboardChanged(context, currentText);
+            ClipData currentClip = currentClipboardData(clipboardManager);
+            if (currentClip != null && !isWebClipboardEcho(currentClip)) {
+                Uri webDavImageUri = extractImageClipUri(context, currentClip);
+                if (webDavImageUri != null) {
+                    if (!isSelfIncomingImage(webDavImageUri)) {
+                        WebDavClipboardSync.onLocalImageChanged(context, webDavImageUri,
+                                resolveImageClipMimeType(context, currentClip, webDavImageUri));
+                    }
+                } else {
+                    CharSequence currentText = currentClipboardText(context, currentClip);
+                    if (currentText != null) {
+                        WebDavClipboardSync.onLocalClipboardChanged(context, currentText);
+                    }
+                }
             }
             RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
             if (runtimeLookup.config == null) {
@@ -150,7 +166,7 @@ public final class GboardWebClipboardCaptureBootstrap {
             if (!isExpectedPortalWithRetry(runtimeLookup.config)) {
                 return;
             }
-            ClipData clipData = currentClipboardData(clipboardManager);
+            ClipData clipData = currentClip;
             if (clipData == null || isWebClipboardEcho(clipData)) {
                 return;
             }
@@ -316,6 +332,19 @@ public final class GboardWebClipboardCaptureBootstrap {
         }
     }
 
+    static boolean isSelfIncomingImage(Uri uri) {
+        try {
+            if (uri == null) {
+                return false;
+            }
+            String value = uri.toString();
+            return value.contains(SELF_INCOMING_URI_SEGMENT)
+                    || value.contains(SELF_WEBDAV_IMAGE_URI_SEGMENT);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static boolean isWebClipboardEcho(ClipData clipData) {
         try {
             ClipDescription description = clipData.getDescription();
@@ -338,7 +367,7 @@ public final class GboardWebClipboardCaptureBootstrap {
         }
     }
 
-    private static Uri extractImageClipUri(Context context, ClipData clipData) {
+    static Uri extractImageClipUri(Context context, ClipData clipData) {
         try {
             if (clipData == null || clipData.getItemCount() <= 0) {
                 return null;
@@ -357,7 +386,7 @@ public final class GboardWebClipboardCaptureBootstrap {
         }
     }
 
-    private static String resolveImageClipMimeType(Context context, ClipData clipData, Uri uri) {
+    static String resolveImageClipMimeType(Context context, ClipData clipData, Uri uri) {
         try {
             ClipDescription description = clipData == null ? null : clipData.getDescription();
             if (description != null) {
@@ -381,7 +410,7 @@ public final class GboardWebClipboardCaptureBootstrap {
         return null;
     }
 
-    private static byte[] readUriBytesBounded(Context context, Uri uri, int maxBytes) {
+    static byte[] readUriBytesBounded(Context context, Uri uri, int maxBytes) {
         try (InputStream input = context.getContentResolver().openInputStream(uri)) {
             if (input == null) {
                 return null;

@@ -211,8 +211,8 @@ final class GboardClipboardSyncSettingsSection {
         List<GboardPatchesSettingsContract.Row> webDavRows = new ArrayList<>();
         webDavRows.add(new GboardPatchesSettingsContract.ToggleRow(
                 "WebDAV 剪贴板同步",
-                "复制文本时上传；按设定间隔自动从云端下载，键盘启动时也会立即拉取。"
-                        + "所有设备需配置相同文件地址。",
+                "复制文本或图片时上传；按设定间隔自动从云端下载并写入剪贴板。"
+                        + "所有设备需配置相同的状态文件地址。",
                 true,
                 webDavEnabled,
                 value -> {
@@ -220,12 +220,13 @@ final class GboardClipboardSyncSettingsSection {
                     GboardPatchesSettingsContract.refresh(host);
                 }));
         webDavRows.add(new GboardPatchesSettingsContract.SelectorRow(
-                "WebDAV 文件地址",
-                "填入可直接 PUT/GET 的文件 URL，例如 https://dav.example.com/clip.txt",
+                "WebDAV 状态文件地址",
+                "填入可直接 GET/PUT/DELETE 的 JSON 状态文件 URL，例如"
+                        + " https://dav.example.com/clipboard/state.json。图片保存在同目录。",
                 WebDavClipboardSync.getUrl(context),
                 true,
                 () -> GboardPatchesSettingsContract.showTextInputDialog(host,
-                        "WebDAV 文件地址", "https://", WebDavClipboardSync.getUrl(context),
+                        "WebDAV 状态文件地址", "https://", WebDavClipboardSync.getUrl(context),
                         value -> WebDavClipboardSync.setUrl(context, value))));
         webDavRows.add(new GboardPatchesSettingsContract.SelectorRow(
                 "用户名",
@@ -258,12 +259,12 @@ final class GboardClipboardSyncSettingsSection {
                         })));
         webDavRows.add(new GboardPatchesSettingsContract.CommandRow(
                 "立即上传当前剪贴板",
-                "将系统当前文本剪贴板写入 WebDAV 文件。",
+                "将系统当前文本或图片剪贴板写入 WebDAV。",
                 webDavEnabled,
                 () -> WebDavClipboardSync.pushCurrent(context)));
         webDavRows.add(new GboardPatchesSettingsContract.CommandRow(
                 "立即从 WebDAV 下载",
-                "下载远端文本并设为系统剪贴板。",
+                "先读取状态文件，再按需下载文本或图片并写入剪贴板。",
                 webDavEnabled,
                 () -> WebDavClipboardSync.pull(context, true)));
 

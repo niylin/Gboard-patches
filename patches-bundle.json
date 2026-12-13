@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-13T10:02:58",
-  "description": "### ✨ New Features\n\n* **Gboard:** WebDAV clipboard sync now automatically downloads from the cloud at a configurable interval (5-3600 seconds, default 30 seconds), alongside keyboard-start download and manual upload/download.\n\n### ✨ 新功能\n\n* **Gboard：**WebDAV 剪贴板同步新增按可配置间隔（5-3600 秒，默认 30 秒）自动从云端下载，同时保留键盘启动时下载与手动上传/下载。",
-  "download_url": "https://github.com/niylin/Gboard-patches/releases/download/v5.1.1/patches-5.1.1.mpp",
+  "created_at": "2026-12-13T10:27:16",
+  "description": "### ✨ New Features\n\n* **Gboard:** WebDAV clipboard sync now supports images. A JSON state file records whether the clipboard holds text or an image; images are stored as hash-named files in the same directory, and uploading a new image deletes the previous one.\n\n### ✨ 新功能\n\n* **Gboard：**WebDAV 剪贴板同步新增图片支持。使用 JSON 状态文件记录当前剪贴板是文本还是图片，图片以哈希命名存放于同目录，上传新图片时自动删除旧图片。",
+  "download_url": "https://github.com/niylin/Gboard-patches/releases/download/v5.1.2/patches-5.1.2.mpp",
   "signature_download_url": "",
-  "version": "5.1.1"
+  "version": "5.1.2"
 }
