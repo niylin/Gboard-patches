@@ -113,13 +113,14 @@ public final class GboardClipboardSettingsFeatureTest {
 
         List<GboardPatchesSettingsContract.Section> sections = screen.getSections();
         Assert.assertEquals(
-                Arrays.asList("General", "Security", "Network", "Connected clients"),
+                Arrays.asList("General", "Security", "Network", "WebDAV 同步",
+                        "Connected clients"),
                 sectionTitles(sections));
         Assert.assertEquals("ToggleRow", sections.get(0).getItems().get(0).getClass().getSimpleName());
         Assert.assertEquals("SelectorRow", findRow(screen, "Pairing code").getClass().getSimpleName());
         Assert.assertEquals(
                 "NavigationRow",
-                sections.get(3).getItems().get(0).getClass().getSimpleName());
+                sections.get(4).getItems().get(0).getClass().getSimpleName());
     }
 
     @Test

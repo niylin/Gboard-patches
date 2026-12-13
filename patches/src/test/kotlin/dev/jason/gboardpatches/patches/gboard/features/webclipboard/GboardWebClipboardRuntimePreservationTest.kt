@@ -11,7 +11,7 @@ class GboardWebClipboardRuntimePreservationTest {
     private val repositoryRoot = repositoryRoot()
 
     @Test
-    fun reviewed1853RuntimePermissionFixAndUnchangedPortalAssetsRemainPinned() {
+    fun reviewed1853AndWebDavRuntimeWithUnchangedPortalAssetsRemainPinned() {
         assertEquals(
             RUNTIME_JAVA_SHA256,
             treeDigest("extensions/extension/src/main/java/dev/jason/gboardpatches/extension/webclipboard"),
@@ -94,7 +94,7 @@ class GboardWebClipboardRuntimePreservationTest {
 
     private companion object {
         const val RUNTIME_JAVA_SHA256 =
-            "4B3A4FCB2024D8960C12C3623EC6A178432E9274920700556E7477DB43980EE9"
+            "1B4F9238555C4EF5E8C4A20C76051131A556F1AB136B858064F60886E7F17601"
         const val PORTAL_ASSETS_SHA256 =
             "3E0D5A02228001FB03C6C2B3B8AF23E44AD769CBD09CB13BD52FF6F15BFF0BC8"
         const val RESOURCE_SHA256 =
