@@ -52,6 +52,9 @@ public final class GboardWebClipboardCaptureBootstrap {
                 return;
             }
             ensureClipboardListenerInstalled(context);
+            if (WebDavClipboardSync.isEnabled(context)) {
+                WebDavClipboardSync.pull(context, false);
+            }
         } catch (Throwable throwable) {
             logWarn("Failed to install Web Clipboard capture bootstrap", throwable);
         }
@@ -137,6 +140,11 @@ public final class GboardWebClipboardCaptureBootstrap {
     private static void dispatchLoopbackIngress(Context context,
             ClipboardManager clipboardManager) {
         try {
+            CharSequence currentText = currentClipboardText(context,
+                    currentClipboardData(clipboardManager));
+            if (currentText != null) {
+                WebDavClipboardSync.onLocalClipboardChanged(context, currentText);
+            }
             RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
             if (runtimeLookup.config == null) {
                 return;

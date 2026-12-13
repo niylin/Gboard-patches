@@ -22,6 +22,7 @@ import dev.jason.gboardpatches.extension.webclipboard.WebClipboardPairingBlockHi
 import dev.jason.gboardpatches.extension.webclipboard.WebClipboardPairingGuard;
 import dev.jason.gboardpatches.extension.webclipboard.WebClipboardPreferences;
 import dev.jason.gboardpatches.extension.webclipboard.WebClipboardTileController;
+import dev.jason.gboardpatches.extension.webclipboard.WebDavClipboardSync;
 
 final class GboardClipboardSyncSettingsSection {
     private static final int MAX_BLOCKED_SOURCE_LINES = 20;
@@ -206,6 +207,52 @@ final class GboardClipboardSyncSettingsSection {
                 enabled,
                 () -> GboardPatchesSettingsContract.openFeature(host, connectedClientsFeature)));
 
+        boolean webDavEnabled = WebDavClipboardSync.isEnabled(context);
+        List<GboardPatchesSettingsContract.Row> webDavRows = new ArrayList<>();
+        webDavRows.add(new GboardPatchesSettingsContract.ToggleRow(
+                "WebDAV 剪贴板同步",
+                "复制文本时上传；键盘启动时下载远端文本。所有设备需配置相同文件地址。",
+                true,
+                webDavEnabled,
+                value -> {
+                    WebDavClipboardSync.setEnabled(context, value);
+                    GboardPatchesSettingsContract.refresh(host);
+                }));
+        webDavRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "WebDAV 文件地址",
+                "填入可直接 PUT/GET 的文件 URL，例如 https://dav.example.com/clip.txt",
+                WebDavClipboardSync.getUrl(context),
+                true,
+                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                        "WebDAV 文件地址", "https://", WebDavClipboardSync.getUrl(context),
+                        value -> WebDavClipboardSync.setUrl(context, value))));
+        webDavRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "用户名",
+                "WebDAV Basic Auth 用户名；匿名服务器可留空。",
+                WebDavClipboardSync.getUsername(context),
+                true,
+                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                        "WebDAV 用户名", "用户名", WebDavClipboardSync.getUsername(context),
+                        value -> WebDavClipboardSync.setUsername(context, value))));
+        webDavRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "密码",
+                "建议使用 WebDAV 应用专用密码。",
+                WebDavClipboardSync.getPassword(context).isEmpty() ? "未设置" : "已设置",
+                true,
+                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                        "WebDAV 密码", "密码", WebDavClipboardSync.getPassword(context),
+                        value -> WebDavClipboardSync.setPassword(context, value))));
+        webDavRows.add(new GboardPatchesSettingsContract.CommandRow(
+                "立即上传当前剪贴板",
+                "将系统当前文本剪贴板写入 WebDAV 文件。",
+                webDavEnabled,
+                () -> WebDavClipboardSync.pushCurrent(context)));
+        webDavRows.add(new GboardPatchesSettingsContract.CommandRow(
+                "立即从 WebDAV 下载",
+                "下载远端文本并设为系统剪贴板。",
+                webDavEnabled,
+                () -> WebDavClipboardSync.pull(context, true)));
+
         return new GboardPatchesSettingsContract.Screen(
                 entryTitle,
                 headerBadge,
@@ -216,6 +263,7 @@ final class GboardClipboardSyncSettingsSection {
                         new GboardPatchesSettingsContract.Section(sectionGeneral, generalRows),
                         new GboardPatchesSettingsContract.Section(sectionSecurity, securityRows),
                         new GboardPatchesSettingsContract.Section(sectionNetwork, networkRows),
+                        new GboardPatchesSettingsContract.Section("WebDAV 同步", webDavRows),
                         new GboardPatchesSettingsContract.Section(
                                 sectionConnectedClients,
                                 clientsRows)),
