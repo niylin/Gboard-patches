@@ -42,7 +42,7 @@ final class WebDavClipboardState {
                 name, mime, sha256, sizeBytes);
     }
 
-    String toJson() {
+    String toJson() throws JSONException {
         JSONObject root = new JSONObject();
         root.put("version", VERSION);
         root.put("type", type);
@@ -60,7 +60,7 @@ final class WebDavClipboardState {
         return root.toString();
     }
 
-    byte[] toJsonBytes() {
+    byte[] toJsonBytes() throws JSONException {
         return toJson().getBytes(StandardCharsets.UTF_8);
     }
 
