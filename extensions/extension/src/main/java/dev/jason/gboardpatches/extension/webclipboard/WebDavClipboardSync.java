@@ -37,7 +37,9 @@ public final class WebDavClipboardSync {
     private static final String KEY_URL = "pref_webdav_clipboard_url";
     private static final String KEY_USER = "pref_webdav_clipboard_user";
     private static final String KEY_PASSWORD = "pref_webdav_clipboard_password";
-    private static final String KEY_LAST_APPLIED_CONTENT_KEY =
+    // Last content key uploaded by this device or applied from WebDAV. Keeping the original
+    // preference name preserves the value for installs upgrading from earlier versions.
+    private static final String KEY_LAST_SYNCED_CONTENT_KEY =
             "pref_webdav_clipboard_last_applied_content_key";
     private static final int CONNECT_TIMEOUT_MS = 4_000;
     private static final int READ_TIMEOUT_MS = 5_000;
@@ -103,7 +105,7 @@ public final class WebDavClipboardSync {
         String previous = prefs.getString(KEY_URL, "");
         SharedPreferences.Editor editor = prefs.edit().putString(KEY_URL, normalized);
         if (!normalized.equals(previous)) {
-            editor.remove(KEY_LAST_APPLIED_CONTENT_KEY);
+            editor.remove(KEY_LAST_SYNCED_CONTENT_KEY);
         }
         editor.apply();
     }
@@ -325,6 +327,9 @@ public final class WebDavClipboardSync {
             try {
                 WebDavClipboardState remoteState = WebDavClipboardState.fromJson(remoteStateBytes);
                 if (localContentKey.equals(remoteState.contentKey())) {
+                    // The cloud already holds this content; no upload needed, but remember the
+                    // key so the next keyboard show does not pull the same image back.
+                    recordSyncedContentKey(app, localContentKey);
                     return;
                 }
             } catch (JSONException invalidRemote) {
@@ -355,6 +360,16 @@ public final class WebDavClipboardSync {
             putBytesWithRetry(app, stateUrl, newState.toJsonBytes(),
                     STATE_CONTENT_TYPE, superseded, UPLOAD_LOCK);
         }
+        if (superseded.isCancelled()) {
+            throw new OperationCancelledException();
+        }
+        // Record only after the state file (and, for images, the image itself) was written.
+        // A later pull then compares state JSON keys and stops on this device's own upload.
+        recordSyncedContentKey(app, localContentKey);
+    }
+
+    private static void recordSyncedContentKey(Context app, String contentKey) {
+        preferences(app).edit().putString(KEY_LAST_SYNCED_CONTENT_KEY, contentKey).apply();
     }
 
     private static void pullBlocking(Context app, boolean showResult,
@@ -385,8 +400,11 @@ public final class WebDavClipboardSync {
             }
             WebDavClipboardState state = WebDavClipboardState.fromJson(stateBytes);
             String remoteContentKey = state.contentKey();
-            String lastAppliedKey = prefs.getString(KEY_LAST_APPLIED_CONTENT_KEY, "");
-            if (remoteContentKey.equals(lastAppliedKey) || matchesLocalClipboard(app, state)) {
+            String lastAppliedKey = prefs.getString(KEY_LAST_SYNCED_CONTENT_KEY, "");
+            // The recorded key covers both our own uploads and previously applied remote
+            // content. Comparing only the state JSON avoids re-reading (and hashing) the local
+            // clipboard, which is slow and can add a duplicate image to the clipboard history.
+            if (remoteContentKey.equals(lastAppliedKey)) {
                 message = "剪贴板已是最新";
                 return;
             }
@@ -397,7 +415,7 @@ public final class WebDavClipboardSync {
                         return;
                     }
                     applyText(app, state.text);
-                    prefs.edit().putString(KEY_LAST_APPLIED_CONTENT_KEY, remoteContentKey).apply();
+                    recordSyncedContentKey(app, remoteContentKey);
                 }
                 message = "已从 WebDAV 同步文本剪贴板";
             } else if (WebDavClipboardState.TYPE_IMAGE.equals(state.type)) {
@@ -409,7 +427,7 @@ public final class WebDavClipboardSync {
                     }
                     return;
                 }
-                prefs.edit().putString(KEY_LAST_APPLIED_CONTENT_KEY, remoteContentKey).apply();
+                recordSyncedContentKey(app, remoteContentKey);
                 message = "已从 WebDAV 同步图片剪贴板";
             } else {
                 throw new IllegalStateException("未知剪贴板类型: " + state.type);
@@ -438,51 +456,6 @@ public final class WebDavClipboardSync {
         return cancelOnWindowHidden && PULL_CANCEL_EPOCH.get() != expectedCancelEpoch;
     }
 
-    private static boolean matchesLocalClipboard(Context app, WebDavClipboardState state) {
-        ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
-        if (clipboard == null) {
-            return false;
-        }
-        try {
-            if (!clipboard.hasPrimaryClip()) {
-                return false;
-            }
-            ClipData clip = clipboard.getPrimaryClip();
-            if (clip == null || clip.getItemCount() == 0) {
-                return false;
-            }
-            Uri imageUri = GboardWebClipboardCaptureBootstrap.extractImageClipUri(app, clip);
-            if (WebDavClipboardState.TYPE_IMAGE.equals(state.type)) {
-                if (imageUri == null) {
-                    return false;
-                }
-                byte[] bytes = GboardWebClipboardCaptureBootstrap.readUriBytesBounded(
-                        app, imageUri, MAX_IMAGE_BYTES);
-                if (bytes == null || bytes.length == 0) {
-                    return false;
-                }
-                String localHash = WebClipboardMediaStore.sha256Hex(bytes);
-                return localHash.equals(state.contentHash());
-            }
-            if (WebDavClipboardState.TYPE_TEXT.equals(state.type)) {
-                if (imageUri != null) {
-                    return false;
-                }
-                CharSequence text = clip.getItemAt(0).coerceToText(app);
-                if (text == null || text.length() == 0) {
-                    return false;
-                }
-                String localHash = WebClipboardMediaStore.sha256Hex(
-                        text.toString().getBytes(StandardCharsets.UTF_8));
-                return localHash.equals(state.contentHash());
-            }
-            return false;
-        } catch (Throwable error) {
-            logWarn("Unable to inspect local clipboard for deduplication", error);
-            return false;
-        }
-    }
-
     private static boolean applyRemoteImage(Context app, WebDavClipboardState state,
             RetryCancelChecker cancelChecker, long startLocalCopyGen) throws Exception {
         byte[] bytes = getBytesWithRetry(app, imageUrl(app, state.imageName),
@@ -493,6 +466,8 @@ public final class WebDavClipboardSync {
         if (bytes == null || bytes.length == 0) {
             throw new IllegalStateException("远端图片不存在");
         }
+        // Keep the integrity check here: it runs only after the image was actually downloaded,
+        // so a mismatched state/image pair is rejected without touching the clipboard.
         String hash = WebClipboardMediaStore.sha256Hex(bytes);
         String expectedHash = WebDavClipboardState.normalizeSha256(state.imageSha256);
         if (expectedHash.isEmpty() || !hash.equals(expectedHash)) {
@@ -719,6 +694,10 @@ public final class WebDavClipboardSync {
 
     static boolean isPullInFlightForTests() {
         return PULL_IN_FLIGHT.get();
+    }
+
+    static boolean isUploadInFlightForTests() {
+        return uploadWorkerRunning;
     }
 
     static void setRetryDelaysForTests(long[] delaysMs) {

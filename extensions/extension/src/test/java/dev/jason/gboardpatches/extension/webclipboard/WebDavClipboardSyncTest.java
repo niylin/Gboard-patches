@@ -131,7 +131,7 @@ public final class WebDavClipboardSyncTest {
     }
 
     @Test
-    public void pullSkipsImageDownloadWhenMatchingLocalClipboardOrUpdatedAtOnlyChanged()
+    public void pullDownloadsImageOnceThenSkipsWhenOnlyUpdatedAtChanged()
             throws Exception {
         String hash = WebClipboardMediaStore.sha256Hex(TINY_PNG);
         String name = WebDavClipboardState.imageName(hash, WebClipboardMediaStore.MIME_PNG);
@@ -161,19 +161,29 @@ public final class WebDavClipboardSyncTest {
     }
 
     @Test
-    public void pullSkipsWriteWhenTextMatchesLocalClipboardEvenIfUpdatedAtChanged()
+    public void pullAppliesTextOnceThenSkipsWhenOnlyUpdatedAtChanged()
             throws Exception {
         ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
-        clipboard.setPrimaryClip(ClipData.newPlainText("user", "same-local-text"));
-        byte[] stateBytes = WebDavClipboardState.text("same-local-text", 555L).toJsonBytes();
+        clipboard.setPrimaryClip(ClipData.newPlainText("user", "old-local-text"));
+        AtomicReference<byte[]> remoteState = new AtomicReference<>(
+                WebDavClipboardState.text("same-local-text", 555L).toJsonBytes());
         server.createContext("/clipboard/state.json", exchange ->
-                sendResponse(exchange, 200, stateBytes));
+                sendResponse(exchange, 200, remoteState.get()));
 
         WebDavClipboardSync.onWindowShown(context);
         waitForPullIdle();
 
-        assertEquals("user", clipboard.getPrimaryClipDescription().getLabel().toString());
         assertEquals("same-local-text", primaryClipText());
+        String appliedLabel = clipboard.getPrimaryClipDescription().getLabel().toString();
+        assertFalse("user".equals(appliedLabel));
+
+        // Only updatedAt changed; the content key is identical, so no second write is needed.
+        remoteState.set(WebDavClipboardState.text("same-local-text", 999L).toJsonBytes());
+        WebDavClipboardSync.onWindowShown(context);
+        waitForPullIdle();
+
+        assertEquals("same-local-text", primaryClipText());
+        assertEquals(appliedLabel, clipboard.getPrimaryClipDescription().getLabel().toString());
     }
 
     @Test
@@ -269,6 +279,49 @@ public final class WebDavClipboardSyncTest {
     }
 
     @Test
+    public void ownUploadedImageIsNotDownloadedAgainOnKeyboardShow() throws Exception {
+        AtomicInteger imageGets = new AtomicInteger(0);
+        AtomicInteger imagePuts = new AtomicInteger(0);
+        AtomicReference<byte[]> remoteState = new AtomicReference<>(new byte[0]);
+        String hash = WebClipboardMediaStore.sha256Hex(TINY_PNG);
+        String name = WebDavClipboardState.imageName(hash, WebClipboardMediaStore.MIME_PNG);
+
+        server.createContext("/clipboard/state.json", exchange -> {
+            if ("GET".equals(exchange.getRequestMethod())) {
+                byte[] state = remoteState.get();
+                sendResponse(exchange, state.length == 0 ? 404 : 200, state);
+            } else if ("PUT".equals(exchange.getRequestMethod())) {
+                remoteState.set(readAll(exchange.getRequestBody()));
+                sendResponse(exchange, 200, new byte[0]);
+            } else {
+                sendResponse(exchange, 405, new byte[0]);
+            }
+        });
+        server.createContext("/clipboard/" + name, exchange -> {
+            if ("GET".equals(exchange.getRequestMethod())) {
+                imageGets.incrementAndGet();
+            } else if ("PUT".equals(exchange.getRequestMethod())) {
+                imagePuts.incrementAndGet();
+            }
+            sendResponse(exchange, 200, new byte[0]);
+        });
+
+        WebDavClipboardSync.onLocalImageBytes(context, TINY_PNG,
+                WebClipboardMediaStore.MIME_PNG, hash);
+        waitForUploadIdle();
+        assertEquals(1, imagePuts.get());
+        assertEquals(0, imageGets.get());
+
+        // Keyboard show reads only the state JSON; the key recorded on upload must end it here.
+        WebDavClipboardSync.onWindowShown(context);
+        waitForPullIdle();
+
+        assertEquals(1, imagePuts.get());
+        assertEquals("Own upload must not be downloaded back into clipboard history",
+                0, imageGets.get());
+    }
+
+    @Test
     public void uploadCoalescesRapidCopiesAndUploadsOnlyLatest() throws Exception {
         List<String> uploadedTexts = new ArrayList<>();
         CountDownLatch firstPutBlocked = new CountDownLatch(1);
@@ -336,6 +389,16 @@ public final class WebDavClipboardSyncTest {
         }
         assertFalse("Pull task did not finish in time",
                 WebDavClipboardSync.isPullInFlightForTests());
+    }
+
+    private void waitForUploadIdle() throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 3_000L;
+        while (WebDavClipboardSync.isUploadInFlightForTests()
+                && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10L);
+        }
+        assertFalse("Upload task did not finish in time",
+                WebDavClipboardSync.isUploadInFlightForTests());
     }
 
     private static void sendResponse(HttpExchange exchange, int status, byte[] body)
