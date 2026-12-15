@@ -1,3 +1,13 @@
+## [5.1.0.4](https://github.com/niylin/Gboard-patches/compare/v5.1.0.3...v5.1.0.4) (2026-12-15)
+
+### 🐛 Bug Fixes
+
+* **Gboard:** **WebDAV Clipboard Sync**: record the content key after a successful upload, so showing the keyboard only compares the state JSON key and stops on this device's own upload. Removed the slow and unstable local-clipboard re-read/hash deduplication that could add a duplicate image to clipboard history. SHA-256 verification is still performed when an image is actually downloaded, so a mismatched state/image pair is rejected.
+
+### 🐛 修復
+
+* **Gboard：** **WebDAV 剪貼簿同步**：上傳成功後記錄內容 key；鍵盤彈出時只比對狀態 JSON 的 key，遇到自己上傳的圖片即結束，不再重複下載並產生兩張相同圖片。移除重新讀取本機剪貼簿並計算雜湊的去重邏輯（慢且不穩定）；下載圖片時仍保留 SHA-256 校驗，避免狀態與圖片不一致。
+
 ## [5.1.0.3](https://github.com/niylin/Gboard-patches/compare/v5.1.0...v5.1.0.3) (2026-12-15)
 
 > This release syncs upstream v5.1.0 while keeping this repository's extra WebDAV clipboard sync.
