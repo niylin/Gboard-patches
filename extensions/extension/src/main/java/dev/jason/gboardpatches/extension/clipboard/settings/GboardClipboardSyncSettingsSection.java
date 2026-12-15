@@ -211,7 +211,7 @@ final class GboardClipboardSyncSettingsSection {
         List<GboardPatchesSettingsContract.Row> webDavRows = new ArrayList<>();
         webDavRows.add(new GboardPatchesSettingsContract.ToggleRow(
                 "WebDAV 剪贴板同步",
-                "复制文本或图片时上传；按设定间隔自动从云端下载并写入剪贴板。"
+                "复制文本或图片时上传；键盘每次弹出时自动从云端拉取并写入剪贴板。"
                         + "所有设备需配置相同的状态文件地址。",
                 true,
                 webDavEnabled,
@@ -221,7 +221,7 @@ final class GboardClipboardSyncSettingsSection {
                 }));
         webDavRows.add(new GboardPatchesSettingsContract.SelectorRow(
                 "WebDAV 状态文件地址",
-                "填入可直接 GET/PUT/DELETE 的 JSON 状态文件 URL，例如"
+                "填入可直接 GET/PUT 的 JSON 状态文件 URL，例如"
                         + " https://dav.example.com/clipboard/state.json。图片保存在同目录。",
                 WebDavClipboardSync.getUrl(context),
                 true,
@@ -244,19 +244,6 @@ final class GboardClipboardSyncSettingsSection {
                 () -> GboardPatchesSettingsContract.showTextInputDialog(host,
                         "WebDAV 密码", "密码", WebDavClipboardSync.getPassword(context),
                         value -> WebDavClipboardSync.setPassword(context, value))));
-        int pullIntervalSeconds = WebDavClipboardSync.getPullIntervalSeconds(context);
-        webDavRows.add(new GboardPatchesSettingsContract.SelectorRow(
-                "拉取间隔（秒）",
-                "键盘保持运行时，每隔 " + pullIntervalSeconds + " 秒检查一次云端剪贴板；"
-                        + "范围 5 - 3600 秒。",
-                pullIntervalSeconds + " 秒",
-                webDavEnabled,
-                () -> GboardPatchesSettingsContract.showPositiveIntegerDialog(host,
-                        "WebDAV 拉取间隔", "5 - 3600", pullIntervalSeconds,
-                        value -> {
-                            WebDavClipboardSync.setPullIntervalSeconds(context, value);
-                            GboardPatchesSettingsContract.refresh(host);
-                        })));
         webDavRows.add(new GboardPatchesSettingsContract.CommandRow(
                 "立即上传当前剪贴板",
                 "将系统当前文本或图片剪贴板写入 WebDAV。",

@@ -119,7 +119,10 @@ public final class GboardClipboardSettingsFeatureTest {
         Assert.assertEquals("ToggleRow", sections.get(0).getItems().get(0).getClass().getSimpleName());
         Assert.assertEquals("SelectorRow", findRow(screen, "Pairing code").getClass().getSimpleName());
         Assert.assertEquals(
-                "SelectorRow", findRow(screen, "拉取间隔").getClass().getSimpleName());
+                "ToggleRow", findRow(screen, "WebDAV 剪贴板同步").getClass().getSimpleName());
+        for (GboardPatchesSettingsContract.Row row : screen.getRows()) {
+            Assert.assertFalse(row.getTitle().toString().startsWith("拉取间隔"));
+        }
         Assert.assertEquals(
                 "NavigationRow",
                 sections.get(4).getItems().get(0).getClass().getSimpleName());

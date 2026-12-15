@@ -17,6 +17,9 @@ public final class GboardWebClipboardCaptureBootstrapFailureBoundaryTest {
     public void afterLatinImeOnCreateAbsorbsInvalidReceivers() {
         GboardWebClipboardCaptureBootstrap.afterLatinImeOnCreate(null);
         GboardWebClipboardCaptureBootstrap.afterLatinImeOnCreate("not-a-context");
+        GboardWebClipboardCaptureBootstrap.onWindowShown(null);
+        GboardWebClipboardCaptureBootstrap.onWindowShown("not-a-context");
+        GboardWebClipboardCaptureBootstrap.onWindowHidden();
     }
 
     @Test

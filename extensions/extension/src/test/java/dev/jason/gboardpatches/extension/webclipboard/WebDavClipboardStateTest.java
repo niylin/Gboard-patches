@@ -81,4 +81,19 @@ public final class WebDavClipboardStateTest {
             assertTrue(expected.getMessage().contains("clipboard type"));
         }
     }
+
+    @Test
+    public void contentKeyIgnoresUpdatedAtAndTracksTypeAndHash() {
+        WebDavClipboardState text1 = WebDavClipboardState.text("hello", 100L);
+        WebDavClipboardState text2 = WebDavClipboardState.text("hello", 999L);
+        assertEquals(text1.contentKey(), text2.contentKey());
+        assertTrue(text1.hasSameContent(text2));
+
+        WebDavClipboardState img1 = WebDavClipboardState.image(
+                "a1b2.png", "image/png", "A1B2", 10, 100L);
+        WebDavClipboardState img2 = WebDavClipboardState.image(
+                "a1b2.png", "image/png", "a1b2", 10, 500L);
+        assertEquals(img1.contentKey(), img2.contentKey());
+        assertTrue(img1.hasSameContent(img2));
+    }
 }

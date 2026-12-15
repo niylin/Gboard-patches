@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-13T10:27:16",
-  "description": "### ✨ New Features\n\n* **Gboard:** WebDAV clipboard sync now supports images. A JSON state file records whether the clipboard holds text or an image; images are stored as hash-named files in the same directory, and uploading a new image deletes the previous one.\n\n### ✨ 新功能\n\n* **Gboard：**WebDAV 剪贴板同步新增图片支持。使用 JSON 状态文件记录当前剪贴板是文本还是图片，图片以哈希命名存放于同目录，上传新图片时自动删除旧图片。",
-  "download_url": "https://github.com/niylin/Gboard-patches/releases/download/v5.1.2/patches-5.1.2.mpp",
+  "created_at": "2026-12-15T11:58:15",
+  "description": "### ✨ Improvements\n\n* **Gboard:** WebDAV clipboard sync now pulls once on keyboard show (`onWindowShown`) instead of periodic polling, cancels pull retries on `onWindowHidden`, retries transient timeout/connection/5xx failures up to twice (1s, 3s) with 4–5s timeouts, coalesces concurrent uploads and discards stale pulls on new local copies, stops deleting old cloud images automatically, deduplicates strictly by type and content hash (ignoring `updatedAt`), verifies downloaded image SHA-256, and merges clipboard image listeners.\n\n### ✨ 优化改进\n\n* **Gboard：**优化 WebDAV 剪贴板同步策略：移除定时轮询与间隔设置，改为每次键盘弹出（`onWindowShown`）时拉取并在收起（`onWindowHidden`）时取消重试；仅对超时、连接失败和 5xx 最多重试 2 次（间隔 1s、3s），超时缩短至 4–5 秒；拉取期间有新复制则丢弃结果，上传期间有新复制仅传最新；移除云端旧图自动删除；仅按类型和内容哈希去重（忽略 `updatedAt`），上传前比对云端、拉取匹配本机或上次应用则跳过，下载图片校验 SHA-256，并合并两条图片监听路径避免重复处理。",
+  "download_url": "https://github.com/niylin/Gboard-patches/releases/download/v5.1.3/patches-5.1.3.mpp",
   "signature_download_url": "",
-  "version": "5.1.2"
+  "version": "5.1.3"
 }

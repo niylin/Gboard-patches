@@ -43,6 +43,8 @@ public final class GboardWebClipboardCaptureBootstrap {
     private static volatile ClipboardManager.OnPrimaryClipChangedListener installedListener;
     private static volatile String lastDispatchedHash;
     private static volatile long lastDispatchedElapsedMs;
+    private static volatile String lastCapturedImageHash;
+    private static volatile long lastCapturedImageElapsedMs;
 
     private GboardWebClipboardCaptureBootstrap() {
     }
@@ -53,9 +55,28 @@ public final class GboardWebClipboardCaptureBootstrap {
                 return;
             }
             ensureClipboardListenerInstalled(context);
-            WebDavClipboardSync.onKeyboardStarted(context);
         } catch (Throwable throwable) {
             logWarn("Failed to install Web Clipboard capture bootstrap", throwable);
+        }
+    }
+
+    public static void onWindowShown(Object receiver) {
+        try {
+            if (!(receiver instanceof Context context)) {
+                return;
+            }
+            ensureClipboardListenerInstalled(context);
+            WebDavClipboardSync.onWindowShown(context);
+        } catch (Throwable throwable) {
+            logWarn("Failed to handle Web Clipboard onWindowShown", throwable);
+        }
+    }
+
+    public static void onWindowHidden() {
+        try {
+            WebDavClipboardSync.onWindowHidden();
+        } catch (Throwable throwable) {
+            logWarn("Failed to handle Web Clipboard onWindowHidden", throwable);
         }
     }
 
@@ -75,10 +96,6 @@ public final class GboardWebClipboardCaptureBootstrap {
                     || uriString.contains(SELF_WEBDAV_IMAGE_URI_SEGMENT)) {
                 return;
             }
-            Uri insertedImageUri = Uri.parse(uriString);
-            if (insertedImageUri != null && "content".equalsIgnoreCase(insertedImageUri.getScheme())) {
-                WebDavClipboardSync.onLocalImageChanged(context, insertedImageUri, null);
-            }
             String text = values.getAsString("text");
             if (text != null && !text.isEmpty()) {
                 return;
@@ -92,7 +109,7 @@ public final class GboardWebClipboardCaptureBootstrap {
                     ? context.getApplicationContext()
                     : context;
             LOOPBACK_DISPATCH_EXECUTOR.execute(
-                    () -> dispatchImageUriLoopbackIngress(appContext, uriString));
+                    () -> dispatchImageUriFromInsert(appContext, uriString));
         } catch (Throwable throwable) {
             logWarn("Failed to capture clipboard provider insert", throwable);
         }
@@ -145,38 +162,16 @@ public final class GboardWebClipboardCaptureBootstrap {
             ClipboardManager clipboardManager) {
         try {
             ClipData currentClip = currentClipboardData(clipboardManager);
-            if (currentClip != null && !isWebClipboardEcho(currentClip)) {
-                Uri webDavImageUri = extractImageClipUri(context, currentClip);
-                if (webDavImageUri != null) {
-                    if (!isSelfIncomingImage(webDavImageUri)) {
-                        WebDavClipboardSync.onLocalImageChanged(context, webDavImageUri,
-                                resolveImageClipMimeType(context, currentClip, webDavImageUri));
-                    }
-                } else {
-                    CharSequence currentText = currentClipboardText(context, currentClip);
-                    if (currentText != null) {
-                        WebDavClipboardSync.onLocalClipboardChanged(context, currentText);
-                    }
-                }
-            }
-            RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
-            if (runtimeLookup.config == null) {
+            if (currentClip == null || isWebClipboardEcho(currentClip)) {
                 return;
             }
-            if (!isExpectedPortalWithRetry(runtimeLookup.config)) {
-                return;
-            }
-            ClipData clipData = currentClip;
-            if (clipData == null || isWebClipboardEcho(clipData)) {
-                return;
-            }
-            Uri imageUri = extractImageClipUri(context, clipData);
+            Uri imageUri = extractImageClipUri(context, currentClip);
             if (imageUri != null) {
-                String declaredMime = resolveImageClipMimeType(context, clipData, imageUri);
-                dispatchImageUriWithConfig(context, imageUri, declaredMime, runtimeLookup.config);
+                String declaredMime = resolveImageClipMimeType(context, currentClip, imageUri);
+                dispatchImageUri(context, imageUri, declaredMime);
                 return;
             }
-            CharSequence text = currentClipboardText(context, clipData);
+            CharSequence text = currentClipboardText(context, currentClip);
             if (text == null) {
                 return;
             }
@@ -185,6 +180,14 @@ public final class GboardWebClipboardCaptureBootstrap {
                 return;
             }
 
+            lastCapturedImageHash = null;
+            lastCapturedImageElapsedMs = 0L;
+            WebDavClipboardSync.onLocalClipboardChanged(context, normalizedText);
+
+            RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
+            if (runtimeLookup.config == null || !isExpectedPortalWithRetry(runtimeLookup.config)) {
+                return;
+            }
             String hash = sha256Hex(normalizedText);
             long now = SystemClock.elapsedRealtime();
             if (hash.equals(lastDispatchedHash)
@@ -205,16 +208,9 @@ public final class GboardWebClipboardCaptureBootstrap {
         }
     }
 
-    private static void dispatchImageUriLoopbackIngress(Context context, String uriString) {
+    private static void dispatchImageUriFromInsert(Context context, String uriString) {
         try {
             if (context == null || uriString == null || uriString.isBlank()) {
-                return;
-            }
-            RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
-            if (runtimeLookup.config == null) {
-                return;
-            }
-            if (!isExpectedPortalWithRetry(runtimeLookup.config)) {
                 return;
             }
             Uri uri;
@@ -223,25 +219,28 @@ public final class GboardWebClipboardCaptureBootstrap {
             } catch (Throwable ignored) {
                 return;
             }
-            if (uri == null || !"content".equalsIgnoreCase(uri.getScheme())) {
-                return;
-            }
-            String declaredMime = null;
-            try {
-                declaredMime = context.getContentResolver().getType(uri);
-            } catch (Throwable ignored) {
-                // Fall back to magic-byte sniffing.
-            }
-            dispatchImageUriWithConfig(context, uri, declaredMime, runtimeLookup.config);
+            dispatchImageUri(context, uri, null);
         } catch (Throwable ignored) {
             // Best effort.
         }
     }
 
-    private static void dispatchImageUriWithConfig(Context context, Uri uri, String declaredMime,
-            RuntimeConfig config) {
-        if (context == null || uri == null || config == null) {
+    private static void dispatchImageUri(Context context, Uri uri, String declaredMime) {
+        if (context == null || uri == null || !"content".equalsIgnoreCase(uri.getScheme())
+                || isSelfIncomingImage(uri)) {
             return;
+        }
+        boolean webDavEnabled = WebDavClipboardSync.isEnabled(context);
+        RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
+        if (!webDavEnabled && runtimeLookup.config == null) {
+            return;
+        }
+        if (declaredMime == null) {
+            try {
+                declaredMime = context.getContentResolver().getType(uri);
+            } catch (Throwable ignored) {
+                // Fall back to magic-byte sniffing.
+            }
         }
         byte[] imageBytes = readUriBytesBounded(
                 context,
@@ -256,6 +255,20 @@ public final class GboardWebClipboardCaptureBootstrap {
         }
         String hash = WebClipboardMediaStore.sha256Hex(imageBytes);
         long now = SystemClock.elapsedRealtime();
+        if (hash.equals(lastCapturedImageHash)
+                && now - lastCapturedImageElapsedMs <= IMAGE_DUPLICATE_SUPPRESSION_WINDOW_MS) {
+            return;
+        }
+        lastCapturedImageHash = hash;
+        lastCapturedImageElapsedMs = now;
+
+        if (webDavEnabled) {
+            WebDavClipboardSync.onLocalImageBytes(context, imageBytes, resolvedMime, hash);
+        }
+
+        if (runtimeLookup.config == null || !isExpectedPortalWithRetry(runtimeLookup.config)) {
+            return;
+        }
         if (hash.equals(lastDispatchedHash)
                 && now - lastDispatchedElapsedMs <= IMAGE_DUPLICATE_SUPPRESSION_WINDOW_MS) {
             return;
@@ -266,8 +279,8 @@ public final class GboardWebClipboardCaptureBootstrap {
                     imageBytes,
                     resolvedMime,
                     fileName,
-                    config.port,
-                    config.loopbackIngressToken);
+                    runtimeLookup.config.port,
+                    runtimeLookup.config.loopbackIngressToken);
             if (accepted) {
                 lastDispatchedHash = hash;
                 lastDispatchedElapsedMs = SystemClock.elapsedRealtime();

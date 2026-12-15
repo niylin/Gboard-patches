@@ -11,17 +11,23 @@ import android.util.Base64;
 import android.util.Log;
 import android.widget.Toast;
 
+import org.json.JSONException;
+
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Text and image clipboard synchronization through a WebDAV state file and sibling image. */
 public final class WebDavClipboardSync {
@@ -31,32 +37,39 @@ public final class WebDavClipboardSync {
     private static final String KEY_URL = "pref_webdav_clipboard_url";
     private static final String KEY_USER = "pref_webdav_clipboard_user";
     private static final String KEY_PASSWORD = "pref_webdav_clipboard_password";
-    private static final String KEY_PULL_INTERVAL_SECONDS =
-            "pref_webdav_clipboard_pull_interval_seconds";
-    private static final String KEY_STATE_HASH = "pref_webdav_clipboard_state_hash";
-    private static final String KEY_REMOTE_CONTENT_HASH =
-            "pref_webdav_clipboard_remote_content_hash";
-    public static final int DEFAULT_PULL_INTERVAL_SECONDS = 30;
-    private static final int MIN_PULL_INTERVAL_SECONDS = 5;
-    private static final int MAX_PULL_INTERVAL_SECONDS = 3600;
-    private static final int CONNECT_TIMEOUT_MS = 12_000;
-    private static final int READ_TIMEOUT_MS = 12_000;
+    private static final String KEY_LAST_APPLIED_CONTENT_KEY =
+            "pref_webdav_clipboard_last_applied_content_key";
+    private static final int CONNECT_TIMEOUT_MS = 4_000;
+    private static final int READ_TIMEOUT_MS = 5_000;
+    private static final long[] DEFAULT_RETRY_DELAYS_MS = { 1_000L, 3_000L };
     private static final int MAX_TEXT_BYTES = 1_000_000;
     private static final int MAX_STATE_BYTES = 1_100_000;
     private static final int MAX_IMAGE_BYTES = WebClipboardMediaStore.MAX_IMAGE_BYTES;
     private static final String STATE_CONTENT_TYPE = "application/json; charset=utf-8";
-    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
-    private static final ScheduledExecutorService POLL =
-            Executors.newSingleThreadScheduledExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "GboardWebDavClipboardPoll");
+
+    private static final ExecutorService PULL_EXECUTOR =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "GboardWebDavClipboardPull");
                 thread.setDaemon(true);
                 return thread;
             });
-    private static final Object SCHEDULE_LOCK = new Object();
+    private static final ExecutorService UPLOAD_EXECUTOR =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "GboardWebDavClipboardUpload");
+                thread.setDaemon(true);
+                return thread;
+            });
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final AtomicBoolean PULL_IN_FLIGHT = new AtomicBoolean(false);
-    private static ScheduledFuture<?> pollFuture;
-    private static volatile String lastAppliedContentHash = "";
+    private static final AtomicLong PULL_CANCEL_EPOCH = new AtomicLong(0L);
+    private static final AtomicLong LOCAL_COPY_GENERATION = new AtomicLong(0L);
+    private static final AtomicLong UPLOAD_GENERATION = new AtomicLong(0L);
+    private static final Object PULL_RETRY_LOCK = new Object();
+    private static final Object UPLOAD_LOCK = new Object();
+
+    private static PendingUpload pendingUpload;
+    private static boolean uploadWorkerRunning;
+    private static volatile long[] retryDelaysMs = DEFAULT_RETRY_DELAYS_MS;
 
     private WebDavClipboardSync() {
     }
@@ -77,18 +90,22 @@ public final class WebDavClipboardSync {
         return preferences(context).getString(KEY_PASSWORD, "");
     }
 
-    public static int getPullIntervalSeconds(Context context) {
-        return preferences(context).getInt(KEY_PULL_INTERVAL_SECONDS, DEFAULT_PULL_INTERVAL_SECONDS);
-    }
-
     public static void setEnabled(Context context, boolean enabled) {
         preferences(context).edit().putBoolean(KEY_ENABLED, enabled).apply();
-        applyPullSchedule(context);
+        if (!enabled) {
+            onWindowHidden();
+        }
     }
 
     public static void setUrl(Context context, String value) {
-        preferences(context).edit().putString(KEY_URL, value == null ? "" : value.trim()).apply();
-        applyPullSchedule(context);
+        String normalized = value == null ? "" : value.trim();
+        SharedPreferences prefs = preferences(context);
+        String previous = prefs.getString(KEY_URL, "");
+        SharedPreferences.Editor editor = prefs.edit().putString(KEY_URL, normalized);
+        if (!normalized.equals(previous)) {
+            editor.remove(KEY_LAST_APPLIED_CONTENT_KEY);
+        }
+        editor.apply();
     }
 
     public static void setUsername(Context context, String value) {
@@ -99,54 +116,23 @@ public final class WebDavClipboardSync {
         preferences(context).edit().putString(KEY_PASSWORD, value == null ? "" : value).apply();
     }
 
-    public static void setPullIntervalSeconds(Context context, int seconds) {
-        int safeSeconds = Math.max(MIN_PULL_INTERVAL_SECONDS,
-                Math.min(MAX_PULL_INTERVAL_SECONDS, seconds));
-        preferences(context).edit().putInt(KEY_PULL_INTERVAL_SECONDS, safeSeconds).apply();
-        applyPullSchedule(context);
+    /** Pulls once each time the keyboard window is shown. */
+    public static void onWindowShown(Context context) {
+        if (context == null || !isEnabled(context) || getUrl(context).trim().isEmpty()) {
+            return;
+        }
+        triggerPull(context, false, true);
     }
 
-    /** Pulls immediately when the IME starts and arms the periodic background download. */
-    public static void onKeyboardStarted(Context context) {
-        if (context == null || !isEnabled(context)) {
-            return;
-        }
-        pull(context, false);
-        applyPullSchedule(context);
-    }
-
-    /** Applies the current enabled state and interval to the background download timer. */
-    public static void applyPullSchedule(Context context) {
-        ScheduledFuture<?> previous;
-        synchronized (SCHEDULE_LOCK) {
-            previous = pollFuture;
-            pollFuture = null;
-        }
-        if (previous != null) {
-            previous.cancel(false);
-        }
-        if (context == null || !isEnabled(context) || getUrl(context).isEmpty()) {
-            return;
-        }
-        final int intervalSeconds = getPullIntervalSeconds(context);
-        if (intervalSeconds <= 0) {
-            return;
-        }
-        final Context app = appContext(context);
-        try {
-            synchronized (SCHEDULE_LOCK) {
-                if (pollFuture == null && isEnabled(app)) {
-                    pollFuture = POLL.scheduleWithFixedDelay(
-                            () -> pull(app, false),
-                            intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
-                }
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "Unable to schedule WebDAV clipboard pull", error);
+    /** Cancels any pending pull retries when the keyboard window is hidden. */
+    public static void onWindowHidden() {
+        PULL_CANCEL_EPOCH.incrementAndGet();
+        synchronized (PULL_RETRY_LOCK) {
+            PULL_RETRY_LOCK.notifyAll();
         }
     }
 
-    /** Called for local text changes; uploads are serialized and content-deduplicated. */
+    /** Called for local text changes; uploads are coalesced so only the newest copy uploads. */
     public static void onLocalClipboardChanged(Context context, CharSequence text) {
         if (context == null || text == null || text.length() == 0 || !isEnabled(context)) {
             return;
@@ -157,69 +143,37 @@ public final class WebDavClipboardSync {
             return;
         }
         final String bodyHash = WebClipboardMediaStore.sha256Hex(bodyBytes);
-        if (bodyHash.equals(lastAppliedContentHash)) {
-            return;
-        }
-        final Context app = appContext(context);
-        IO.execute(() -> {
-            try {
-                SharedPreferences prefs = preferences(app);
-                if (bodyHash.equals(prefs.getString(KEY_REMOTE_CONTENT_HASH, ""))) {
-                    return;
-                }
-                String previousImageName = readPreviousImageName(app);
-                putState(app, WebDavClipboardState.text(body, System.currentTimeMillis()));
-                lastAppliedContentHash = bodyHash;
-                prefs.edit().putString(KEY_REMOTE_CONTENT_HASH, bodyHash).apply();
-                if (previousImageName != null) {
-                    deleteResource(app, imageUrl(app, previousImageName));
-                }
-            } catch (Throwable error) {
-                Log.w(TAG, "WebDAV text clipboard upload failed", error);
-            }
-        });
+        notifyLocalCopyObserved();
+        enqueueUpload(appContext(context), PendingUpload.forText(body, bodyHash));
     }
 
-    /** Called for local image clips; the image is uploaded before the state file is replaced. */
+    /** Called for local image clips; coalesced so only the newest copy uploads. */
     public static void onLocalImageChanged(Context context, Uri imageUri, String declaredMime) {
         if (context == null || imageUri == null || !isEnabled(context)) {
             return;
         }
-        final Context app = appContext(context);
-        IO.execute(() -> {
-            try {
-                byte[] bytes = GboardWebClipboardCaptureBootstrap.readUriBytesBounded(
-                        app, imageUri, MAX_IMAGE_BYTES);
-                if (bytes == null || bytes.length == 0) {
-                    return;
-                }
-                String mime = WebClipboardMediaStore.detectMimeType(bytes, declaredMime);
-                if (mime == null) {
-                    return;
-                }
-                String hash = WebClipboardMediaStore.sha256Hex(bytes);
-                SharedPreferences prefs = preferences(app);
-                if (hash.equals(lastAppliedContentHash)
-                        || hash.equals(prefs.getString(KEY_REMOTE_CONTENT_HASH, ""))) {
-                    return;
-                }
-                String name = WebDavClipboardState.imageName(hash, mime);
-                String previousImageName = readPreviousImageName(app);
-                putBytes(app, imageUrl(app, name), bytes, mime);
-                putState(app, WebDavClipboardState.image(
-                        name, mime, hash, bytes.length, System.currentTimeMillis()));
-                lastAppliedContentHash = hash;
-                prefs.edit().putString(KEY_REMOTE_CONTENT_HASH, hash).apply();
-                if (previousImageName != null && !previousImageName.equals(name)) {
-                    deleteResource(app, imageUrl(app, previousImageName));
-                }
-            } catch (Throwable error) {
-                Log.w(TAG, "WebDAV image clipboard upload failed", error);
-            }
-        });
+        notifyLocalCopyObserved();
+        enqueueUpload(appContext(context), PendingUpload.forImageUri(imageUri, declaredMime));
     }
 
-    /** Reads the current primary clip (text or image) and uploads it for both manual actions. */
+    static void onLocalImageBytes(Context context, byte[] imageBytes, String declaredMime,
+            String precomputedSha256) {
+        if (context == null || imageBytes == null || imageBytes.length == 0
+                || imageBytes.length > MAX_IMAGE_BYTES || !isEnabled(context)) {
+            return;
+        }
+        String mime = WebClipboardMediaStore.detectMimeType(imageBytes, declaredMime);
+        if (mime == null) {
+            return;
+        }
+        String hash = (precomputedSha256 != null && !precomputedSha256.isEmpty())
+                ? WebDavClipboardState.normalizeSha256(precomputedSha256)
+                : WebClipboardMediaStore.sha256Hex(imageBytes);
+        notifyLocalCopyObserved();
+        enqueueUpload(appContext(context), PendingUpload.forImageBytes(imageBytes, mime, hash));
+    }
+
+    /** Reads the current primary clip (text or image) and uploads it if different from cloud. */
     public static void pushCurrent(Context context) {
         if (context == null) {
             return;
@@ -246,7 +200,7 @@ public final class WebDavClipboardSync {
                 onLocalClipboardChanged(context, text);
             }
         } catch (Throwable error) {
-            Log.w(TAG, "Unable to read the current clipboard for upload", error);
+            logWarn("Unable to read the current clipboard for upload", error);
         }
     }
 
@@ -255,73 +209,305 @@ public final class WebDavClipboardSync {
         if (context == null) {
             return;
         }
-        Context app = appContext(context);
-        IO.execute(() -> pullBlocking(app, showResult));
+        triggerPull(context, showResult, false);
     }
 
-    private static void pullBlocking(Context app, boolean showResult) {
+    private static void triggerPull(Context context, boolean showResult,
+            boolean cancelOnWindowHidden) {
         if (!PULL_IN_FLIGHT.compareAndSet(false, true)) {
             return;
         }
-        String message;
+        final Context app = appContext(context);
+        final long expectedCancelEpoch = PULL_CANCEL_EPOCH.get();
+        final long startLocalCopyGen = LOCAL_COPY_GENERATION.get();
         try {
-            SharedPreferences prefs = preferences(app);
-            String stateUrl = prefs.getString(KEY_URL, "").trim();
-            byte[] stateBytes = getBytes(app, stateUrl, MAX_STATE_BYTES, true);
-            if (stateBytes == null) {
-                message = "WebDAV 剪贴板状态文件不存在";
-            } else {
-                String stateHash = WebClipboardMediaStore.sha256Hex(stateBytes);
-                if (stateHash.equals(prefs.getString(KEY_STATE_HASH, ""))) {
-                    message = "剪贴板已是最新";
-                } else {
-                    WebDavClipboardState state = WebDavClipboardState.fromJson(stateBytes);
-                    if (WebDavClipboardState.TYPE_TEXT.equals(state.type)) {
-                        if (!state.text.isEmpty()) {
-                            applyText(app, state.text);
-                            lastAppliedContentHash = WebClipboardMediaStore.sha256Hex(
-                                    state.text.getBytes(StandardCharsets.UTF_8));
-                            prefs.edit().putString(KEY_REMOTE_CONTENT_HASH, lastAppliedContentHash)
-                                    .apply();
-                        }
-                        message = "已从 WebDAV 同步文本剪贴板";
-                    } else if (WebDavClipboardState.TYPE_IMAGE.equals(state.type)) {
-                        applyRemoteImage(app, state);
-                        message = "已从 WebDAV 同步图片剪贴板";
-                    } else {
-                        throw new IllegalStateException("未知剪贴板类型: " + state.type);
-                    }
-                    prefs.edit().putString(KEY_STATE_HASH, stateHash).apply();
-                }
-            }
+            PULL_EXECUTOR.execute(() -> pullBlocking(
+                    app, showResult, cancelOnWindowHidden, expectedCancelEpoch, startLocalCopyGen));
         } catch (Throwable error) {
-            Log.w(TAG, "WebDAV clipboard download failed", error);
-            message = "WebDAV 同步失败：" + error.getMessage();
-        } finally {
             PULL_IN_FLIGHT.set(false);
-        }
-        if (showResult) {
-            final String result = message;
-            MAIN.post(() -> Toast.makeText(app, result, Toast.LENGTH_LONG).show());
+            logWarn("Unable to schedule WebDAV clipboard pull", error);
         }
     }
 
-    private static void applyRemoteImage(Context app, WebDavClipboardState state) throws Exception {
-        byte[] bytes = getBytes(app, imageUrl(app, state.imageName), MAX_IMAGE_BYTES, false);
+    private static void notifyLocalCopyObserved() {
+        LOCAL_COPY_GENERATION.incrementAndGet();
+        synchronized (PULL_RETRY_LOCK) {
+            PULL_RETRY_LOCK.notifyAll();
+        }
+    }
+
+    private static void enqueueUpload(Context app, PendingUpload upload) {
+        synchronized (UPLOAD_LOCK) {
+            long generation = UPLOAD_GENERATION.incrementAndGet();
+            pendingUpload = upload.withGeneration(generation);
+            UPLOAD_LOCK.notifyAll();
+            if (!uploadWorkerRunning) {
+                uploadWorkerRunning = true;
+                try {
+                    UPLOAD_EXECUTOR.execute(() -> runUploadLoop(app));
+                } catch (Throwable error) {
+                    uploadWorkerRunning = false;
+                    logWarn("Unable to schedule WebDAV clipboard upload", error);
+                }
+            }
+        }
+    }
+
+    private static void runUploadLoop(Context app) {
+        while (true) {
+            PendingUpload task;
+            synchronized (UPLOAD_LOCK) {
+                task = pendingUpload;
+                if (task == null) {
+                    uploadWorkerRunning = false;
+                    return;
+                }
+                pendingUpload = null;
+            }
+            try {
+                processUpload(app, task);
+            } catch (OperationCancelledException ignored) {
+                // Superseded by a newer local copy; next loop iteration picks up only the latest.
+            } catch (Throwable error) {
+                logWarn("WebDAV clipboard upload failed", error);
+            }
+        }
+    }
+
+    private static void processUpload(Context app, PendingUpload task) throws Exception {
+        final long generation = task.generation;
+        final RetryCancelChecker superseded = () -> UPLOAD_GENERATION.get() != generation;
+        if (superseded.isCancelled()) {
+            throw new OperationCancelledException();
+        }
+
+        String text = task.text;
+        byte[] imageBytes = task.imageBytes;
+        String imageMime = task.imageMime;
+        String contentHash = task.contentHash;
+        String contentType;
+
+        if (task.isImage) {
+            contentType = WebDavClipboardState.TYPE_IMAGE;
+            if (imageBytes == null) {
+                imageBytes = GboardWebClipboardCaptureBootstrap.readUriBytesBounded(
+                        app, task.imageUri, MAX_IMAGE_BYTES);
+                if (imageBytes == null || imageBytes.length == 0) {
+                    return;
+                }
+                imageMime = WebClipboardMediaStore.detectMimeType(imageBytes, task.declaredMime);
+                if (imageMime == null) {
+                    return;
+                }
+                contentHash = WebClipboardMediaStore.sha256Hex(imageBytes);
+            }
+        } else {
+            contentType = WebDavClipboardState.TYPE_TEXT;
+        }
+
+        if (superseded.isCancelled()) {
+            throw new OperationCancelledException();
+        }
+
+        SharedPreferences prefs = preferences(app);
+        String stateUrl = prefs.getString(KEY_URL, "").trim();
+        if (stateUrl.isEmpty()) {
+            return;
+        }
+        String localContentKey = WebDavClipboardState.contentKey(contentType, contentHash);
+
+        byte[] remoteStateBytes = getBytesWithRetry(
+                app, stateUrl, MAX_STATE_BYTES, true, superseded, UPLOAD_LOCK);
+        if (superseded.isCancelled()) {
+            throw new OperationCancelledException();
+        }
+        if (remoteStateBytes != null) {
+            try {
+                WebDavClipboardState remoteState = WebDavClipboardState.fromJson(remoteStateBytes);
+                if (localContentKey.equals(remoteState.contentKey())) {
+                    return;
+                }
+            } catch (JSONException invalidRemote) {
+                logWarn("Ignoring malformed remote WebDAV clipboard state before upload",
+                        invalidRemote);
+            }
+        }
+
+        if (superseded.isCancelled()) {
+            throw new OperationCancelledException();
+        }
+
+        if (WebDavClipboardState.TYPE_TEXT.equals(contentType)) {
+            WebDavClipboardState newState =
+                    WebDavClipboardState.text(text, System.currentTimeMillis());
+            putBytesWithRetry(app, stateUrl, newState.toJsonBytes(),
+                    STATE_CONTENT_TYPE, superseded, UPLOAD_LOCK);
+        } else {
+            String imageName = WebDavClipboardState.imageName(contentHash, imageMime);
+            putBytesWithRetry(app, imageUrl(app, imageName), imageBytes,
+                    imageMime, superseded, UPLOAD_LOCK);
+            if (superseded.isCancelled()) {
+                throw new OperationCancelledException();
+            }
+            WebDavClipboardState newState = WebDavClipboardState.image(
+                    imageName, imageMime, contentHash, imageBytes.length,
+                    System.currentTimeMillis());
+            putBytesWithRetry(app, stateUrl, newState.toJsonBytes(),
+                    STATE_CONTENT_TYPE, superseded, UPLOAD_LOCK);
+        }
+    }
+
+    private static void pullBlocking(Context app, boolean showResult,
+            boolean cancelOnWindowHidden, long expectedCancelEpoch, long startLocalCopyGen) {
+        String message = null;
+        try {
+            SharedPreferences prefs = preferences(app);
+            String stateUrl = prefs.getString(KEY_URL, "").trim();
+            RetryCancelChecker cancelChecker = () -> isPullCancelled(
+                    cancelOnWindowHidden, expectedCancelEpoch, startLocalCopyGen);
+            if (cancelChecker.isCancelled()) {
+                if (LOCAL_COPY_GENERATION.get() != startLocalCopyGen) {
+                    message = "拉取期间本机有新复制，已取消同步";
+                }
+                return;
+            }
+            byte[] stateBytes = getBytesWithRetry(
+                    app, stateUrl, MAX_STATE_BYTES, true, cancelChecker, PULL_RETRY_LOCK);
+            if (cancelChecker.isCancelled()) {
+                if (LOCAL_COPY_GENERATION.get() != startLocalCopyGen) {
+                    message = "拉取期间本机有新复制，已取消同步";
+                }
+                return;
+            }
+            if (stateBytes == null) {
+                message = "WebDAV 剪贴板状态文件不存在";
+                return;
+            }
+            WebDavClipboardState state = WebDavClipboardState.fromJson(stateBytes);
+            String remoteContentKey = state.contentKey();
+            String lastAppliedKey = prefs.getString(KEY_LAST_APPLIED_CONTENT_KEY, "");
+            if (remoteContentKey.equals(lastAppliedKey) || matchesLocalClipboard(app, state)) {
+                message = "剪贴板已是最新";
+                return;
+            }
+            if (WebDavClipboardState.TYPE_TEXT.equals(state.type)) {
+                if (!state.text.isEmpty()) {
+                    if (LOCAL_COPY_GENERATION.get() != startLocalCopyGen) {
+                        message = "拉取期间本机有新复制，已取消同步";
+                        return;
+                    }
+                    applyText(app, state.text);
+                    prefs.edit().putString(KEY_LAST_APPLIED_CONTENT_KEY, remoteContentKey).apply();
+                }
+                message = "已从 WebDAV 同步文本剪贴板";
+            } else if (WebDavClipboardState.TYPE_IMAGE.equals(state.type)) {
+                boolean applied = applyRemoteImage(
+                        app, state, cancelChecker, startLocalCopyGen);
+                if (!applied) {
+                    if (LOCAL_COPY_GENERATION.get() != startLocalCopyGen) {
+                        message = "拉取期间本机有新复制，已取消同步";
+                    }
+                    return;
+                }
+                prefs.edit().putString(KEY_LAST_APPLIED_CONTENT_KEY, remoteContentKey).apply();
+                message = "已从 WebDAV 同步图片剪贴板";
+            } else {
+                throw new IllegalStateException("未知剪贴板类型: " + state.type);
+            }
+        } catch (OperationCancelledException cancelled) {
+            if (LOCAL_COPY_GENERATION.get() != startLocalCopyGen) {
+                message = "拉取期间本机有新复制，已取消同步";
+            }
+        } catch (Throwable error) {
+            logWarn("WebDAV clipboard download failed", error);
+            message = "WebDAV 同步失败：" + error.getMessage();
+        } finally {
+            PULL_IN_FLIGHT.set(false);
+            if (showResult && message != null) {
+                final String result = message;
+                MAIN.post(() -> Toast.makeText(app, result, Toast.LENGTH_LONG).show());
+            }
+        }
+    }
+
+    private static boolean isPullCancelled(boolean cancelOnWindowHidden,
+            long expectedCancelEpoch, long startLocalCopyGen) {
+        if (LOCAL_COPY_GENERATION.get() != startLocalCopyGen) {
+            return true;
+        }
+        return cancelOnWindowHidden && PULL_CANCEL_EPOCH.get() != expectedCancelEpoch;
+    }
+
+    private static boolean matchesLocalClipboard(Context app, WebDavClipboardState state) {
+        ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
+        if (clipboard == null) {
+            return false;
+        }
+        try {
+            if (!clipboard.hasPrimaryClip()) {
+                return false;
+            }
+            ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return false;
+            }
+            Uri imageUri = GboardWebClipboardCaptureBootstrap.extractImageClipUri(app, clip);
+            if (WebDavClipboardState.TYPE_IMAGE.equals(state.type)) {
+                if (imageUri == null) {
+                    return false;
+                }
+                byte[] bytes = GboardWebClipboardCaptureBootstrap.readUriBytesBounded(
+                        app, imageUri, MAX_IMAGE_BYTES);
+                if (bytes == null || bytes.length == 0) {
+                    return false;
+                }
+                String localHash = WebClipboardMediaStore.sha256Hex(bytes);
+                return localHash.equals(state.contentHash());
+            }
+            if (WebDavClipboardState.TYPE_TEXT.equals(state.type)) {
+                if (imageUri != null) {
+                    return false;
+                }
+                CharSequence text = clip.getItemAt(0).coerceToText(app);
+                if (text == null || text.length() == 0) {
+                    return false;
+                }
+                String localHash = WebClipboardMediaStore.sha256Hex(
+                        text.toString().getBytes(StandardCharsets.UTF_8));
+                return localHash.equals(state.contentHash());
+            }
+            return false;
+        } catch (Throwable error) {
+            logWarn("Unable to inspect local clipboard for deduplication", error);
+            return false;
+        }
+    }
+
+    private static boolean applyRemoteImage(Context app, WebDavClipboardState state,
+            RetryCancelChecker cancelChecker, long startLocalCopyGen) throws Exception {
+        byte[] bytes = getBytesWithRetry(app, imageUrl(app, state.imageName),
+                MAX_IMAGE_BYTES, false, cancelChecker, PULL_RETRY_LOCK);
+        if (cancelChecker.isCancelled() || LOCAL_COPY_GENERATION.get() != startLocalCopyGen) {
+            return false;
+        }
         if (bytes == null || bytes.length == 0) {
             throw new IllegalStateException("远端图片不存在");
         }
         String hash = WebClipboardMediaStore.sha256Hex(bytes);
-        if (!hash.equals(state.imageSha256)) {
+        String expectedHash = WebDavClipboardState.normalizeSha256(state.imageSha256);
+        if (expectedHash.isEmpty() || !hash.equals(expectedHash)) {
             throw new IllegalStateException("远端图片校验失败");
         }
         String mime = WebClipboardMediaStore.detectMimeType(bytes, state.imageMime);
-        if (mime == null || !mime.equals(state.imageMime)) {
+        String expectedMime = WebClipboardMediaStore.normalizeSupportedMimeType(state.imageMime);
+        if (mime == null || !mime.equals(expectedMime)) {
             throw new IllegalStateException("远端图片类型不匹配");
         }
+        if (LOCAL_COPY_GENERATION.get() != startLocalCopyGen) {
+            return false;
+        }
         WebDavImageClipboardApplier.apply(app, bytes, mime);
-        lastAppliedContentHash = hash;
-        preferences(app).edit().putString(KEY_REMOTE_CONTENT_HASH, hash).apply();
+        return true;
     }
 
     private static void applyText(Context app, String text) {
@@ -333,25 +519,103 @@ public final class WebDavClipboardSync {
                 ClipboardSyncIngressContract.WEB_CLIPBOARD_LABEL, text));
     }
 
-    private static String readPreviousImageName(Context app) {
-        try {
-            String stateUrl = preferences(app).getString(KEY_URL, "").trim();
-            byte[] bytes = getBytes(app, stateUrl, MAX_STATE_BYTES, true);
-            if (bytes == null) {
-                return null;
-            }
-            return WebDavClipboardState.fromJson(bytes).imageName;
-        } catch (Throwable error) {
-            Log.w(TAG, "Unable to read previous WebDAV clipboard state", error);
-            return null;
-        }
+    private static byte[] getBytesWithRetry(Context app, String endpoint, int maxBytes,
+            boolean allowNotFound, RetryCancelChecker cancelChecker, Object waitLock)
+            throws Exception {
+        return executeWithRetry(
+                () -> getBytes(app, endpoint, maxBytes, allowNotFound),
+                cancelChecker,
+                waitLock);
     }
 
-    private static void putState(Context app, WebDavClipboardState state) throws Exception {
-        byte[] bytes = state.toJsonBytes();
-        putBytes(app, preferences(app).getString(KEY_URL, "").trim(), bytes, STATE_CONTENT_TYPE);
-        preferences(app).edit()
-                .putString(KEY_STATE_HASH, WebClipboardMediaStore.sha256Hex(bytes)).apply();
+    private static void putBytesWithRetry(Context app, String endpoint, byte[] bytes,
+            String contentType, RetryCancelChecker cancelChecker, Object waitLock)
+            throws Exception {
+        executeWithRetry(() -> {
+            putBytes(app, endpoint, bytes, contentType);
+            return null;
+        }, cancelChecker, waitLock);
+    }
+
+    private static <T> T executeWithRetry(RetryableOperation<T> operation,
+            RetryCancelChecker cancelChecker, Object waitLock) throws Exception {
+        long[] delays = retryDelaysMs;
+        int maxAttempts = 1 + delays.length;
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            if (cancelChecker != null && cancelChecker.isCancelled()) {
+                throw new OperationCancelledException();
+            }
+            try {
+                return operation.run();
+            } catch (Throwable error) {
+                if (cancelChecker != null && cancelChecker.isCancelled()) {
+                    throw new OperationCancelledException();
+                }
+                boolean canRetry = attempt < delays.length && isRetryableFailure(error);
+                if (!canRetry) {
+                    if (error instanceof Exception exception) {
+                        throw exception;
+                    }
+                    throw new IllegalStateException(error);
+                }
+                sleepRetryBackoff(delays[attempt], cancelChecker, waitLock);
+            }
+        }
+        throw new IllegalStateException("Retry loop exited unexpectedly");
+    }
+
+    static boolean isRetryableFailure(Throwable error) {
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth < 16) {
+            if (current instanceof HttpStatusException httpError) {
+                return httpError.status >= 500 && httpError.status < 600;
+            }
+            if (current instanceof SocketTimeoutException
+                    || current instanceof ConnectException
+                    || current instanceof UnknownHostException
+                    || current instanceof SocketException
+                    || current instanceof EOFException) {
+                return true;
+            }
+            Throwable cause = current.getCause();
+            if (cause == current) {
+                break;
+            }
+            current = cause;
+            depth++;
+        }
+        return false;
+    }
+
+    private static void sleepRetryBackoff(long delayMs, RetryCancelChecker cancelChecker,
+            Object waitLock) throws OperationCancelledException {
+        if (delayMs <= 0L) {
+            if (cancelChecker != null && cancelChecker.isCancelled()) {
+                throw new OperationCancelledException();
+            }
+            return;
+        }
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMs);
+        synchronized (waitLock) {
+            while (true) {
+                if (cancelChecker != null && cancelChecker.isCancelled()) {
+                    throw new OperationCancelledException();
+                }
+                long remainingNs = deadlineNs - System.nanoTime();
+                if (remainingNs <= 0L) {
+                    return;
+                }
+                long waitMs = remainingNs / 1_000_000L;
+                int waitNanos = (int) (remainingNs % 1_000_000L);
+                try {
+                    waitLock.wait(waitMs, waitNanos);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new OperationCancelledException();
+                }
+            }
+        }
     }
 
     private static byte[] getBytes(Context app, String endpoint, int maxBytes,
@@ -363,7 +627,7 @@ public final class WebDavClipboardSync {
                 return null;
             }
             if (status < 200 || status >= 300) {
-                throw new IllegalStateException("WebDAV HTTP " + status);
+                throw new HttpStatusException(status);
             }
             try (InputStream input = connection.getInputStream()) {
                 return readBounded(input, maxBytes);
@@ -387,19 +651,7 @@ public final class WebDavClipboardSync {
             }
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
-                throw new IllegalStateException("WebDAV HTTP " + status);
-            }
-        } finally {
-            connection.disconnect();
-        }
-    }
-
-    private static void deleteResource(Context app, String endpoint) throws Exception {
-        HttpURLConnection connection = open(app, "DELETE", endpoint);
-        try {
-            int status = connection.getResponseCode();
-            if (status != HttpURLConnection.HTTP_NOT_FOUND && (status < 200 || status >= 300)) {
-                throw new IllegalStateException("WebDAV HTTP " + status);
+                throw new HttpStatusException(status);
             }
         } finally {
             connection.disconnect();
@@ -455,5 +707,97 @@ public final class WebDavClipboardSync {
             output.write(buffer, 0, count);
         }
         return output.toByteArray();
+    }
+
+    private static void logWarn(String message, Throwable throwable) {
+        try {
+            Log.w(TAG, message, throwable);
+        } catch (Throwable ignored) {
+            // android.util.Log may be unavailable in plain JVM tests.
+        }
+    }
+
+    static boolean isPullInFlightForTests() {
+        return PULL_IN_FLIGHT.get();
+    }
+
+    static void setRetryDelaysForTests(long[] delaysMs) {
+        retryDelaysMs = delaysMs == null ? DEFAULT_RETRY_DELAYS_MS : delaysMs;
+    }
+
+    static void resetForTests(Context context) {
+        retryDelaysMs = DEFAULT_RETRY_DELAYS_MS;
+        PULL_CANCEL_EPOCH.incrementAndGet();
+        synchronized (PULL_RETRY_LOCK) {
+            PULL_RETRY_LOCK.notifyAll();
+        }
+        synchronized (UPLOAD_LOCK) {
+            UPLOAD_GENERATION.incrementAndGet();
+            pendingUpload = null;
+            UPLOAD_LOCK.notifyAll();
+        }
+        if (context != null) {
+            preferences(context).edit().clear().apply();
+        }
+    }
+
+    private interface RetryableOperation<T> {
+        T run() throws Exception;
+    }
+
+    private interface RetryCancelChecker {
+        boolean isCancelled();
+    }
+
+    private static final class OperationCancelledException extends Exception {
+    }
+
+    private static final class HttpStatusException extends IllegalStateException {
+        final int status;
+
+        HttpStatusException(int status) {
+            super("WebDAV HTTP " + status);
+            this.status = status;
+        }
+    }
+
+    private static final class PendingUpload {
+        final long generation;
+        final boolean isImage;
+        final String text;
+        final String contentHash;
+        final byte[] imageBytes;
+        final String imageMime;
+        final Uri imageUri;
+        final String declaredMime;
+
+        private PendingUpload(long generation, boolean isImage, String text, String contentHash,
+                byte[] imageBytes, String imageMime, Uri imageUri, String declaredMime) {
+            this.generation = generation;
+            this.isImage = isImage;
+            this.text = text;
+            this.contentHash = contentHash;
+            this.imageBytes = imageBytes;
+            this.imageMime = imageMime;
+            this.imageUri = imageUri;
+            this.declaredMime = declaredMime;
+        }
+
+        static PendingUpload forText(String text, String hash) {
+            return new PendingUpload(0L, false, text, hash, null, null, null, null);
+        }
+
+        static PendingUpload forImageBytes(byte[] bytes, String mime, String hash) {
+            return new PendingUpload(0L, true, null, hash, bytes, mime, null, mime);
+        }
+
+        static PendingUpload forImageUri(Uri uri, String declaredMime) {
+            return new PendingUpload(0L, true, null, null, null, null, uri, declaredMime);
+        }
+
+        PendingUpload withGeneration(long generation) {
+            return new PendingUpload(generation, isImage, text, contentHash,
+                    imageBytes, imageMime, imageUri, declaredMime);
+        }
     }
 }

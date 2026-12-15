@@ -5,6 +5,7 @@ import org.json.JSONObject;
 
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 /** The JSON state file stored on WebDAV, plus helpers for its sibling image resource. */
 final class WebDavClipboardState {
@@ -40,6 +41,33 @@ final class WebDavClipboardState {
             int sizeBytes, long updatedAtMs) {
         return new WebDavClipboardState(TYPE_IMAGE, updatedAtMs, null,
                 name, mime, sha256, sizeBytes);
+    }
+
+    String contentHash() {
+        if (TYPE_TEXT.equals(type)) {
+            return WebClipboardMediaStore.sha256Hex(
+                    (text == null ? "" : text).getBytes(StandardCharsets.UTF_8));
+        }
+        return normalizeSha256(imageSha256);
+    }
+
+    String contentKey() {
+        return contentKey(type, contentHash());
+    }
+
+    static String contentKey(String type, String contentHash) {
+        return (type == null ? "" : type) + ":" + normalizeSha256(contentHash);
+    }
+
+    static String normalizeSha256(String sha256) {
+        return sha256 == null ? "" : sha256.trim().toLowerCase(Locale.ROOT);
+    }
+
+    boolean hasSameContent(WebDavClipboardState other) {
+        if (other == null) {
+            return false;
+        }
+        return contentKey().equals(other.contentKey());
     }
 
     String toJson() throws JSONException {

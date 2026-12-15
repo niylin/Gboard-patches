@@ -14,9 +14,12 @@ import com.android.tools.smali.dexlib2.iface.instruction.ThreeRegisterInstructio
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import dev.jason.gboardpatches.patches.gboard.shared.gboardPatchesExtensionCarrierPatch
+import dev.jason.gboardpatches.patches.gboard.shared.GboardMethodTarget
 import dev.jason.gboardpatches.patches.gboard.shared.VerifiedTransformationPlan
 import dev.jason.gboardpatches.patches.gboard.shared.VerifiedTransformationState
+import dev.jason.gboardpatches.patches.gboard.shared.applyEntryLifecycleDelegate
 import dev.jason.gboardpatches.patches.gboard.shared.applyVerified
+import dev.jason.gboardpatches.patches.gboard.shared.findMutableMethodOrThrow
 import dev.jason.gboardpatches.patches.gboard.shared.isInvoke
 import dev.jason.gboardpatches.patches.gboard.shared.isMethodReference
 import dev.jason.gboardpatches.patches.gboard.shared.isMethodReferenceInClass
@@ -76,8 +79,13 @@ private val PROVIDER_INSERT_RUNTIME_CALL =
 private val PROVIDER_INSERT_RUNTIME_ABI = RuntimeAbiCatalog.abi(PROVIDER_INSERT_RUNTIME_CALL)
 private val PROVIDER_INSERT_RUNTIME_DESCRIPTOR = PROVIDER_INSERT_RUNTIME_ABI.reference
 
+private val WINDOW_SHOWN_TARGET =
+    GboardMethodTarget(LATIN_IME_SERVICE_CLASS, "onWindowShown", emptyList(), "V")
+private val WINDOW_HIDDEN_TARGET =
+    GboardMethodTarget(LATIN_IME_SERVICE_CLASS, "onWindowHidden", emptyList(), "V")
+
 internal val gboardWebClipboardCapturePatch = bytecodePatch(
-    description = "在 phr.onCreate() 與 ClipboardContentProvider.insert() 掛上 Web Clipboard capture bootstrap。"
+    description = "在 phr.onCreate()、onWindowShown()、onWindowHidden() 與 ClipboardContentProvider.insert() 掛上 Web Clipboard capture bootstrap。"
 ) {
     dependsOn(gboardPatchesExtensionCarrierPatch)
 
@@ -85,6 +93,15 @@ internal val gboardWebClipboardCapturePatch = bytecodePatch(
         val owner = mutableClass(LATIN_IME_SERVICE_CLASS)
         val target = selectWebClipboardCaptureOnCreate(owner, owner.methods.toList())
         target.applyWebClipboardCaptureBootstrap()
+
+        findMutableMethodOrThrow(WINDOW_SHOWN_TARGET).applyEntryLifecycleDelegate(
+            RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_ON_WINDOW_SHOWN,
+            "p0 .. p0",
+        )
+        findMutableMethodOrThrow(WINDOW_HIDDEN_TARGET).applyEntryLifecycleDelegate(
+            RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_ON_WINDOW_HIDDEN,
+            "",
+        )
 
         val providerOwner = mutableClass(CLIPBOARD_PROVIDER_CLASS)
         val providerInsert = selectClipboardProviderInsert(
