@@ -1,3 +1,78 @@
+## [5.1.0.3](https://github.com/niylin/Gboard-patches/compare/v5.1.0...v5.1.0.3) (2026-12-15)
+
+> This release syncs upstream v5.1.0 while keeping this repository's extra WebDAV clipboard sync.
+> 本版本同步上游 v5.1.0，並保留本倉庫額外的 WebDAV 剪貼簿同步功能。
+
+### ✨ New Features / 新功能
+
+* **Gboard:** **WebDAV Clipboard Sync**: sync text and clipboard images through a WebDAV JSON state file and sibling image file, with Basic Auth, manual upload/download actions, keyboard-show pull, coalesced uploads, hash-based deduplication, retry limits, and SHA-256 verification of downloaded images.
+* **Gboard:** **WebDAV 剪貼簿同步**：透過 WebDAV JSON 狀態檔案與同級圖片檔案同步文字與圖片剪貼簿，支援 Basic Auth、手動上傳/下載、鍵盤彈出時拉取、合併上傳、內容雜湊去重、重試限制與下載圖片 SHA-256 驗證。
+
+### ✨ Improvements / 優化改進
+
+* **Gboard:** WebDAV clipboard sync pulls once on `onWindowShown` instead of periodic polling, cancels retries on `onWindowHidden`, retries only transient timeout/connection/5xx failures up to twice (1s, 3s), discards stale pulls on new local copies, uploads only the newest copy, stops deleting old cloud images, and merges clipboard image listeners.
+* **Gboard:** 優化 WebDAV 剪貼簿同步：移除定時輪詢，改為每次鍵盤彈出時拉取並在收起時取消重試；僅對超時、連線失敗與 5xx 最多重試 2 次（間隔 1s、3s）；拉取期間有新複製則丟棄結果，上傳期間有新複製僅傳最新；移除雲端舊圖自動刪除，並合併兩條圖片監聽路徑。
+
+## [5.1.0](https://github.com/jasonwu1994/Gboard-patches/compare/v5.0.1...v5.1.0) (2026-12-13)
+
+### ✨ New Features
+
+* **Gboard:** **Second Toolbar Row**: add **Auto-close after tap**. When it is on, tapping a button on the second toolbar row hides the row.
+  * Add **Pin second toolbar** in **Edit toolbar buttons** to switch this right from the keyboard: a filled pin keeps the row open, an outlined pin hides it after a tap.
+* **Gboard:** **Frosted Glass**: the emoji, GIF and sticker pages now get the Frosted Glass effect too.
+  * The bottom toolbar follows **Background transparency**, like the keyboard background.
+  * The tabs on the bottom toolbar and the search box and back button in the top-left corner follow **Key transparency**, like the keys. The selected tab keeps the theme's accent color.
+
+### 🐛 Bug Fixes
+
+* **Gboard:** **Clipboard**: fix a just-copied clip staying in "Recent" after you pin it, while the "Pinned" section stays empty.
+
+### ✨ 新功能
+
+* **Gboard:** **第二排工具列**：新增**點擊後自動收起**。開啟後，點擊第二排的按鈕會自動收起第二排。
+  * 在**編輯第二排按鈕**加入**釘選第二排工具列**，即可直接在鍵盤上切換：實心圖釘表示保持開啟，空心圖釘表示點擊後收起。
+* **Gboard:** **磨砂玻璃**：表情符號、GIF 和貼圖頁面也套用磨砂玻璃效果。
+  * 底部工具列會跟鍵盤背景一樣，套用**背景透明度**。
+  * 底部的分頁按鈕、左上角的搜尋框和返回按鈕，會跟按鍵一樣套用**按鍵透明度**；選中的分頁維持主題的強調色。
+
+### 🐛 修復
+
+* **Gboard:** **剪貼簿**：修復釘選剛複製的剪貼簿項目後，項目仍留在「最近」、「已固定」區卻是空的問題。
+
+## [5.1.0-dev.3](https://github.com/jasonwu1994/Gboard-patches/compare/v5.1.0-dev.1...v5.1.0-dev.3) (2026-12-12)
+
+### ✨ New Features
+
+* **Gboard:** **Frosted Glass**: the emoji, GIF and sticker pages now get the Frosted Glass effect too.
+  * The bottom toolbar follows **Background transparency**, like the keyboard background.
+  * The tabs on the bottom toolbar and the search box and back button in the top-left corner follow **Key transparency**, like the keys. The selected tab keeps the theme's accent color.
+
+### ✨ 新功能
+
+* **Gboard:** **磨砂玻璃**：表情符號、GIF 和貼圖頁面也套用磨砂玻璃效果。
+  * 底部工具列會跟鍵盤背景一樣，套用**背景透明度**。
+  * 底部的分頁按鈕、左上角的搜尋框和返回按鈕，會跟按鍵一樣套用**按鍵透明度**；選中的分頁維持主題的強調色。
+
+## [5.1.0-dev.1](https://github.com/jasonwu1994/Gboard-patches/compare/v5.0.1...v5.1.0-dev.1) (2026-12-12)
+
+### ✨ New Features
+
+* **Gboard:** **Second Toolbar Row**: add **Auto-close after tap**. When it is on, tapping a button on the second toolbar row hides the row.
+  * Add **Pin second toolbar** in **Edit toolbar buttons** to switch this right from the keyboard: a filled pin keeps the row open, an outlined pin hides it after a tap.
+
+### 🐛 Bug Fixes
+
+* **Gboard:** **Clipboard**: fix a just-copied clip staying in "Recent" after you pin it, while the "Pinned" section stays empty.
+
+### ✨ 新功能
+
+* **Gboard:** **第二排工具列**：新增**點擊後自動收起**。開啟後，點擊第二排的按鈕會自動收起第二排。
+  * 在**編輯第二排按鈕**加入**釘選第二排工具列**，即可直接在鍵盤上切換：實心圖釘表示保持開啟，空心圖釘表示點擊後收起。
+
+### 🐛 修復
+
+* **Gboard:** **剪貼簿**：修復釘選剛複製的剪貼簿項目後，項目仍留在「最近」、「已固定」區卻是空的問題。
+
 ## [5.0.1](https://github.com/jasonwu1994/Gboard-patches/compare/v5.0.0...v5.0.1) (2026-12-10)
 
 ### 🐛 Bug Fixes
