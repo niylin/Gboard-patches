@@ -1,3 +1,18 @@
+## [5.2.0.4](https://github.com/niylin/Gboard-patches/compare/v5.1.0.4...v5.2.0.4) (2026-12-27)
+
+> This release syncs upstream v5.1.1 and v5.2.0 while keeping this repository's extra WebDAV clipboard sync.
+> 本版本同步上游 v5.1.1 與 v5.2.0，並保留本倉庫額外的 WebDAV 剪貼簿同步功能。
+
+### 🔁 Upstream sync / 上游同步
+
+* **Gboard:** synced upstream v5.2.0 (**Show All Emoji**) and v5.1.1 (**Backup & Restore** clipboard suggestion fix).
+* **Gboard：**同步上游 v5.2.0（**顯示所有表情符號**）與 v5.1.1（**備份與還原**剪貼簿建議修復）。
+
+### ✨ WebDAV Clipboard Sync
+
+* Kept all local WebDAV clipboard sync behavior, including key-based deduplication, SHA-256 image verification, and onWindowShown/onWindowHidden hooks.
+* 保留本倉庫 WebDAV 剪貼簿同步完整行為，包含以 key 去重、下載圖片 SHA-256 校驗與 onWindowShown/onWindowHidden 掛載。
+
 ## [5.1.0.4](https://github.com/niylin/Gboard-patches/compare/v5.1.0.3...v5.1.0.4) (2026-12-15)
 
 ### 🐛 Bug Fixes
@@ -22,6 +37,69 @@
 
 * **Gboard:** WebDAV clipboard sync pulls once on `onWindowShown` instead of periodic polling, cancels retries on `onWindowHidden`, retries only transient timeout/connection/5xx failures up to twice (1s, 3s), discards stale pulls on new local copies, uploads only the newest copy, stops deleting old cloud images, and merges clipboard image listeners.
 * **Gboard:** 優化 WebDAV 剪貼簿同步：移除定時輪詢，改為每次鍵盤彈出時拉取並在收起時取消重試；僅對超時、連線失敗與 5xx 最多重試 2 次（間隔 1s、3s）；拉取期間有新複製則丟棄結果，上傳期間有新複製僅傳最新；移除雲端舊圖自動刪除，並合併兩條圖片監聽路徑。
+## [5.2.0](https://github.com/jasonwu1994/Gboard-patches/compare/v5.1.1...v5.2.0) (2026-12-26)
+
+### ✨ New Features
+
+* **Gboard:** add **Show All Emoji**. Gboard hides emoji that your system font can't draw; turn this on to keep them in the emoji panel.
+  * These emoji usually appear as empty boxes on your device, but the person you send them to may see them normally.
+  * The settings page shows how many emoji your device is missing, what they look like, and which emoji sit next to them in the panel, so you can tell the boxes apart. This list is available even when the feature is off.
+  * Off by default. Restart Gboard after turning it on or off.
+  * Emoji images are downloaded from Google Noto Emoji when you open the settings page. If a download fails, only the code point is shown.
+
+### ✨ 新功能
+
+* **Gboard:** 新增**顯示所有表情符號**。Gboard 會隱藏系統字型無法顯示的表情符號，開啟後會將它們保留在表情符號面板中。
+  * 這些表情符號在你的裝置上通常顯示為方框，但對方的裝置仍可能正常顯示。
+  * 設定頁會列出這台裝置缺少的表情符號數量、實際圖片，以及它們在面板中的左右相鄰表情符號，方便辨認面板上的方框。功能關閉時也能查看。
+  * 預設關閉，開啟或關閉後需要重新啟動 Gboard。
+  * 開啟設定頁時會從 Google Noto Emoji 下載圖片；下載失敗時只顯示字碼。
+
+## [5.2.0-dev.1](https://github.com/jasonwu1994/Gboard-patches/compare/v5.1.1...v5.2.0-dev.1) (2026-12-23)
+
+### ✨ New Features
+
+* **Gboard:** add **Show All Emoji**. Gboard hides emoji that your system font can't draw; turn this on to keep them in the emoji panel.
+  * These emoji usually appear as empty boxes on your device, but the person you send them to may see them normally.
+  * The settings page shows how many emoji your device is missing, what they look like, and which emoji sit next to them in the panel, so you can tell the boxes apart. This list is available even when the feature is off.
+  * Off by default. Restart Gboard after turning it on or off.
+  * Emoji images are downloaded from Google Noto Emoji when you open the settings page. If a download fails, only the code point is shown.
+
+### ✨ 新功能
+
+* **Gboard:** 新增**顯示所有表情符號**。Gboard 會隱藏系統字型無法顯示的表情符號，開啟後會將它們保留在表情符號面板中。
+  * 這些表情符號在你的裝置上通常顯示為方框，但對方的裝置仍可能正常顯示。
+  * 設定頁會列出這台裝置缺少的表情符號數量、實際圖片，以及它們在面板中的左右相鄰表情符號，方便辨認面板上的方框。功能關閉時也能查看。
+  * 預設關閉，開啟或關閉後需要重新啟動 Gboard。
+  * 開啟設定頁時會從 Google Noto Emoji 下載圖片；下載失敗時只顯示字碼。
+
+## [5.1.1](https://github.com/jasonwu1994/Gboard-patches/compare/v5.1.0...v5.1.1) (2026-12-21)
+
+### 🐛 Bug Fixes
+
+* **Gboard:** **Backup & Restore**: fix the clipboard suggestion no longer appearing above the keyboard after importing **Gboard settings** from a Gboard personal data backup.
+  * Exported Gboard settings no longer include the time of the last clipboard suggestion you tapped, so a backup can't hide clips you copy later.
+  * If clipboard suggestions are already missing, import a backup again with **Gboard settings** selected, then tap **Restart Gboard** on the result page. Older backups that still contain this time work too.
+
+### 🐛 修復
+
+* **Gboard:** **備份與還原**：修復從 Gboard 個人化資料備份匯入 **Gboard 設定**後，鍵盤上方不再出現剪貼簿建議的問題。
+  * 匯出的 Gboard 設定不再包含上次點選剪貼簿建議的時間，備份不會再擋住之後複製的內容。
+  * 如果剪貼簿建議已經不見，重新匯入一次備份並勾選 **Gboard 設定**，再按結果頁的**重新啟動 Gboard** 即可恢復；仍含這個時間的舊備份也可以使用。
+
+## [5.1.1-dev.1](https://github.com/jasonwu1994/Gboard-patches/compare/v5.1.0...v5.1.1-dev.1) (2026-12-20)
+
+### 🐛 Bug Fixes
+
+* **Gboard:** **Backup & Restore**: fix the clipboard suggestion no longer appearing above the keyboard after importing **Gboard settings** from a Gboard personal data backup.
+  * Exported Gboard settings no longer include the time of the last clipboard suggestion you tapped, so a backup can't hide clips you copy later.
+  * If clipboard suggestions are already missing, import a backup again with **Gboard settings** selected, then tap **Restart Gboard** on the result page. Older backups that still contain this time work too.
+
+### 🐛 修復
+
+* **Gboard:** **備份與還原**：修復從 Gboard 個人化資料備份匯入 **Gboard 設定**後，鍵盤上方不再出現剪貼簿建議的問題。
+  * 匯出的 Gboard 設定不再包含上次點選剪貼簿建議的時間，備份不會再擋住之後複製的內容。
+  * 如果剪貼簿建議已經不見，重新匯入一次備份並勾選 **Gboard 設定**，再按結果頁的**重新啟動 Gboard** 即可恢復；仍含這個時間的舊備份也可以使用。
 
 ## [5.1.0](https://github.com/jasonwu1994/Gboard-patches/compare/v5.0.1...v5.1.0) (2026-12-13)
 
