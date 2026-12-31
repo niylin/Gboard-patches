@@ -83,9 +83,13 @@ private val WINDOW_SHOWN_TARGET =
     GboardMethodTarget(LATIN_IME_SERVICE_CLASS, "onWindowShown", emptyList(), "V")
 private val WINDOW_HIDDEN_TARGET =
     GboardMethodTarget(LATIN_IME_SERVICE_CLASS, "onWindowHidden", emptyList(), "V")
+private val PROVIDER_ON_CREATE_TARGET =
+    GboardMethodTarget(CLIPBOARD_PROVIDER_CLASS, "onCreate", emptyList(), "Z")
 
 internal val gboardWebClipboardCapturePatch = bytecodePatch(
-    description = "在 phr.onCreate()、onWindowShown()、onWindowHidden() 與 ClipboardContentProvider.insert() 掛上 Web Clipboard capture bootstrap。"
+    description = "在 phr.onCreate()、onWindowShown()、onWindowHidden()、"
+        + "ClipboardContentProvider.onCreate() 與 insert() 掛上 Web Clipboard capture bootstrap，"
+        + "讓鍵盤不在前景時仍能於背景上傳剪貼簿。"
 ) {
     dependsOn(gboardPatchesExtensionCarrierPatch)
 
@@ -101,6 +105,11 @@ internal val gboardWebClipboardCapturePatch = bytecodePatch(
         findMutableMethodOrThrow(WINDOW_HIDDEN_TARGET).applyEntryLifecycleDelegate(
             RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_ON_WINDOW_HIDDEN,
             "",
+        )
+
+        findMutableMethodOrThrow(PROVIDER_ON_CREATE_TARGET).applyEntryLifecycleDelegate(
+            RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_PROVIDER_ON_CREATE,
+            "p0 .. p0",
         )
 
         val providerOwner = mutableClass(CLIPBOARD_PROVIDER_CLASS)

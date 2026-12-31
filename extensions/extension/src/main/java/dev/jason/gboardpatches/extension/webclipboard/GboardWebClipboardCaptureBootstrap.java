@@ -80,6 +80,25 @@ public final class GboardWebClipboardCaptureBootstrap {
         }
     }
 
+    /**
+     * Background entry point: Android creates content providers at Gboard process startup,
+     * so the primary-clip listener is installed even when the keyboard window was never shown
+     * (for example, taking a screenshot or copying text in another app).
+     */
+    public static void afterClipboardProviderCreate(Object providerObj) {
+        try {
+            if (!(providerObj instanceof ContentProvider provider)) {
+                return;
+            }
+            Context context = provider.getContext();
+            if (context != null) {
+                ensureClipboardListenerInstalled(context);
+            }
+        } catch (Throwable throwable) {
+            logWarn("Failed to install background Web Clipboard capture listener", throwable);
+        }
+    }
+
     public static void afterClipboardProviderInsert(Object providerObj, Object valuesObj) {
         try {
             if (!(providerObj instanceof ContentProvider provider)
@@ -90,6 +109,7 @@ public final class GboardWebClipboardCaptureBootstrap {
             if (context == null) {
                 return;
             }
+            ensureClipboardListenerInstalled(context);
             String uriString = values.getAsString("uri");
             if (uriString == null || uriString.isBlank()
                     || uriString.contains(SELF_INCOMING_URI_SEGMENT)

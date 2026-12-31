@@ -23,6 +23,49 @@ public final class GboardWebClipboardCaptureBootstrapFailureBoundaryTest {
     }
 
     @Test
+    public void afterClipboardProviderCreateAbsorbsInvalidReceiversAndInstallsBackgroundListener() {
+        GboardWebClipboardCaptureBootstrap.afterClipboardProviderCreate(null);
+        GboardWebClipboardCaptureBootstrap.afterClipboardProviderCreate("not-a-provider");
+
+        Context appContext = RuntimeEnvironment.getApplication();
+        ContentProvider provider = new ContentProvider() {
+            @Override
+            public boolean onCreate() {
+                return true;
+            }
+
+            @Override
+            public Cursor query(Uri uri, String[] projection, String selection,
+                    String[] selectionArgs, String sortOrder) {
+                return null;
+            }
+
+            @Override
+            public String getType(Uri uri) {
+                return null;
+            }
+
+            @Override
+            public Uri insert(Uri uri, ContentValues values) {
+                return null;
+            }
+
+            @Override
+            public int delete(Uri uri, String selection, String[] selectionArgs) {
+                return 0;
+            }
+
+            @Override
+            public int update(Uri uri, ContentValues values, String selection,
+                    String[] selectionArgs) {
+                return 0;
+            }
+        };
+        provider.attachInfo(appContext, null);
+        GboardWebClipboardCaptureBootstrap.afterClipboardProviderCreate(provider);
+    }
+
+    @Test
     public void afterClipboardProviderInsertAbsorbsNullWrongTypeAndInvalidValues() {
         GboardWebClipboardCaptureBootstrap.afterClipboardProviderInsert(null, null);
         GboardWebClipboardCaptureBootstrap.afterClipboardProviderInsert("wrong", "wrong");
