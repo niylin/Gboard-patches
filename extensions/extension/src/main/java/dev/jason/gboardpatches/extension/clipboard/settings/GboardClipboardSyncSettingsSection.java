@@ -211,7 +211,8 @@ final class GboardClipboardSyncSettingsSection {
         List<GboardPatchesSettingsContract.Row> webDavRows = new ArrayList<>();
         webDavRows.add(new GboardPatchesSettingsContract.ToggleRow(
                 "WebDAV 剪贴板同步",
-                "复制文本或图片时上传；键盘每次弹出时自动从云端拉取并写入剪贴板。"
+                "复制文本或图片时上传（键盘处于后台时同样上传，例如截图或跨应用复制）；"
+                        + "键盘每次弹出时自动从云端拉取并写入剪贴板。"
                         + "所有设备需配置相同的状态文件地址。",
                 true,
                 webDavEnabled,
